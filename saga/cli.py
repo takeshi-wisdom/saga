@@ -168,6 +168,15 @@ def main(
             "(default: $SAGA_MODEL or anthropic/claude-opus-4-8)"
         ),
     ),
+    retries: int = typer.Option(
+        2,
+        "--retries",
+        min=0,
+        help=(
+            "times to re-run generation if a saga leaves a hunk unassigned "
+            "(a plain re-run usually fixes it); 0 for a single try (default: 2)"
+        ),
+    ),
     output: Path = typer.Option(
         Path("saga.html"),
         "-o",
@@ -236,6 +245,10 @@ def main(
             }
 
         typer.echo(f"Generating saga for {resolved_base}...{resolved_head} …", err=True)
+
+        def _on_retry(err: SagaError, attempt: int, total: int) -> None:
+            typer.echo(f"  {err} — retrying ({attempt + 1}/{total}) …", err=True)
+
         saga = generate(
             diff,
             base=resolved_base,
@@ -243,6 +256,8 @@ def main(
             commit_sha=commit_sha,
             model=model,
             intent=intent_text,
+            retries=retries,
+            on_retry=_on_retry,
         )
         html = render(saga, diff, file_links=file_links)
     except SagaError as e:

@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -60,7 +61,15 @@ _CHARS_PER_TOKEN = 4
 # window; raise it for a large-context model. Override with $SAGA_MAX_INPUT_TOKENS.
 _MAX_INPUT_TOKENS = 180_000
 # Total attempts (initial + retries) to coax a within-limit saga out of a model.
+# This is the *per-call* budget instructor (and the claude-cli loop) use to feed a
+# schema/chapter-count rejection back and re-ask — distinct from the whole-saga
+# retries below, which re-run the entire call from scratch on a coverage gap.
 _MAX_ATTEMPTS = 3
+# Whole-saga retries when a generated saga passes schema but fails the coverage
+# invariant (a hunk assigned to no chapter). Unlike _MAX_ATTEMPTS, each retry re-runs
+# the full call fresh — a plain re-run usually resolves the gap. This is the default
+# for generate()'s ``retries`` argument; the CLI exposes it as --retries.
+_DEFAULT_RETRIES = 2
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 # Ollama's OpenAI-compatible endpoint; override with $SAGA_LOCAL_BASE_URL (e.g.
 # http://localhost:1234/v1 for LM Studio).
@@ -288,6 +297,43 @@ def _generate_via_claude_cli(
     raise SagaError(f"claude CLI output did not match the saga schema: {last_error}")
 
 
+def _run_model(
+    provider: str, model: str, system_prompt: str, user_message: str
+) -> _SagaOut:
+    """One end-to-end model call returning a schema-valid ``_SagaOut``.
+
+    Dispatches to the claude-cli subprocess or an instructor client. Provider
+    exceptions are surfaced as ``SagaError`` so callers only handle one type.
+    """
+    if provider == "claude-cli":
+        return _generate_via_claude_cli(model, system_prompt, user_message)
+
+    client = _build_client(model)
+    kwargs: dict = {}
+    if provider == "openrouter":
+        # Ask OpenRouter to route only to providers that support the params we
+        # send (structured output), so schema enforcement is honored.
+        kwargs["extra_body"] = {"provider": {"require_parameters": True}}
+
+    try:
+        return client.create(
+            response_model=_SagaOut,
+            max_tokens=_MAX_TOKENS,
+            # Retry (feeding the validation error back) so an over-limit saga
+            # is regenerated smaller instead of failing outright.
+            max_retries=_MAX_ATTEMPTS - 1,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_message},
+            ],
+            **kwargs,
+        )
+    except SagaError:
+        raise
+    except Exception as e:
+        raise SagaError(f"Saga generation failed: {e}") from e
+
+
 def generate(
     diff: DiffResult,
     *,
@@ -296,6 +342,8 @@ def generate(
     commit_sha: str,
     model: str,
     intent: str | None = None,
+    retries: int = _DEFAULT_RETRIES,
+    on_retry: Callable[[SagaError, int, int], None] | None = None,
 ) -> Saga:
     """Generate the saga for an already-computed *diff*.
 
@@ -303,8 +351,15 @@ def generate(
     branch names) and ``commit_sha`` identifies the head. Keeping the diff a
     parameter makes generation source-agnostic — local git or a fetched PR.
 
-    Raises ``SagaError`` on an empty diff, a provider/model error, or a
-    coverage gap. The caller renders the error as a user-facing message.
+    A generated saga must pass the coverage invariant (every hunk assigned to a
+    chapter); when it doesn't, the whole call is re-run up to ``retries`` times
+    (a plain re-run usually resolves the gap) before the error is surfaced. Set
+    ``retries=0`` for a single attempt. ``on_retry`` is invoked before each retry
+    with ``(error, attempt, total_attempts)`` so callers can report progress.
+
+    Raises ``SagaError`` on an empty diff, a provider/model error, or a coverage
+    gap that survives every attempt. The caller renders it as a user-facing
+    message.
     """
     hunks = parse_hunks(diff.diff_text)
     if not hunks:
@@ -326,43 +381,26 @@ def generate(
             "your model has the context for it."
         )
 
-    if provider == "claude-cli":
-        result = _generate_via_claude_cli(model, system_prompt, user_message)
-    else:
-        client = _build_client(model)
-        kwargs: dict = {}
-        if provider == "openrouter":
-            # Ask OpenRouter to route only to providers that support the params we
-            # send (structured output), so schema enforcement is honored.
-            kwargs["extra_body"] = {"provider": {"require_parameters": True}}
-
+    total_attempts = retries + 1
+    last_error: SagaError | None = None
+    for attempt in range(1, total_attempts + 1):
         try:
-            result: _SagaOut = client.create(
-                response_model=_SagaOut,
-                max_tokens=_MAX_TOKENS,
-                # Retry (feeding the validation error back) so an over-limit saga
-                # is regenerated smaller instead of failing outright.
-                max_retries=_MAX_ATTEMPTS - 1,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message},
-                ],
-                **kwargs,
+            result = _run_model(provider, model, system_prompt, user_message)
+            chapters = [_to_chapter(c) for c in result.chapters]
+            validate_coverage(chapters, hunks)
+            return Saga(
+                branch=head,
+                base=base,
+                commit_sha=commit_sha,
+                generated_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                title=result.title,
+                summary=result.summary,
+                chapters=chapters,
             )
-        except SagaError:
-            raise
-        except Exception as e:
-            raise SagaError(f"Saga generation failed: {e}") from e
+        except SagaError as e:
+            last_error = e
+            if attempt < total_attempts and on_retry is not None:
+                on_retry(e, attempt, total_attempts)
 
-    chapters = [_to_chapter(c) for c in result.chapters]
-    validate_coverage(chapters, hunks)
-
-    return Saga(
-        branch=head,
-        base=base,
-        commit_sha=commit_sha,
-        generated_at=datetime.now(UTC).isoformat(timespec="seconds"),
-        title=result.title,
-        summary=result.summary,
-        chapters=chapters,
-    )
+    assert last_error is not None  # loop runs ≥ 1 time, so a failure was recorded
+    raise last_error

@@ -20,7 +20,9 @@ def stub_pipeline(monkeypatch):
     """Stub generate() and render() and capture the args they were called with."""
     calls = {}
 
-    def fake_generate(diff, *, base, head, commit_sha, model, intent=None):
+    def fake_generate(
+        diff, *, base, head, commit_sha, model, intent=None, retries=2, on_retry=None
+    ):
         calls["generate"] = dict(
             diff=diff,
             base=base,
@@ -28,6 +30,8 @@ def stub_pipeline(monkeypatch):
             commit_sha=commit_sha,
             model=model,
             intent=intent,
+            retries=retries,
+            on_retry=on_retry,
         )
         return Saga(
             branch=head,
@@ -315,3 +319,29 @@ def test_main_model_flag_is_passed_through(git_repo: Path, tmp_path, stub_pipeli
         ],
     )
     assert stub_pipeline["generate"]["model"] == "openai/gpt-4o"
+
+
+def test_main_retries_defaults_to_two(git_repo: Path, tmp_path, stub_pipeline):
+    runner.invoke(
+        app,
+        ["--repo", str(git_repo), "-o", str(tmp_path / "o.html"), "--no-open"],
+    )
+    assert stub_pipeline["generate"]["retries"] == 2
+    # A callback is wired so retries can be reported to the user.
+    assert stub_pipeline["generate"]["on_retry"] is not None
+
+
+def test_main_retries_flag_is_passed_through(git_repo: Path, tmp_path, stub_pipeline):
+    runner.invoke(
+        app,
+        [
+            "--repo",
+            str(git_repo),
+            "--retries",
+            "0",
+            "-o",
+            str(tmp_path / "o.html"),
+            "--no-open",
+        ],
+    )
+    assert stub_pipeline["generate"]["retries"] == 0

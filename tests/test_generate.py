@@ -237,6 +237,109 @@ def test_generate_full_saga_from_cassette(git_repo: Path, vcr_cassette, monkeypa
     assert any(c.hunks for c in saga.chapters)
 
 
+# ---------------------------------------------------------------------------
+# Whole-saga retries on a coverage gap (a hunk assigned to no chapter)
+# ---------------------------------------------------------------------------
+
+
+def _stub_run_model(monkeypatch) -> list[int]:
+    """Replace _run_model with a call-counting stub returning a fixed _SagaOut.
+
+    Returns a mutable list whose length is the number of model calls made — the
+    retry loop's actual attempt count.
+    """
+    calls: list[int] = []
+
+    def fake(provider, model, system_prompt, user_message):
+        calls.append(1)
+        return _SagaOut.model_validate(_ENVELOPE_CHAPTERS)
+
+    monkeypatch.setattr(gen, "_run_model", fake)
+    return calls
+
+
+def test_generate_retries_and_succeeds_after_coverage_gap(git_repo: Path, monkeypatch):
+    """A coverage gap is re-run from scratch; a later attempt that covers every
+    hunk wins."""
+    calls = _stub_run_model(monkeypatch)
+
+    # Fail coverage on the first attempt, pass on the second.
+    coverage_calls: list[int] = []
+
+    def flaky_coverage(chapters, hunks):
+        coverage_calls.append(1)
+        if len(coverage_calls) == 1:
+            raise SagaError("1 hunk(s) not assigned to any chapter: h63.")
+
+    monkeypatch.setattr(gen, "validate_coverage", flaky_coverage)
+
+    retried: list[tuple] = []
+    diff, sha = _diff_and_sha(git_repo)
+    saga = generate(
+        diff,
+        base="main",
+        head="feature",
+        commit_sha=sha,
+        model="claude-cli",
+        on_retry=lambda err, attempt, total: retried.append((str(err), attempt, total)),
+    )
+    assert len(saga.chapters) >= 1
+    assert len(calls) == 2  # first attempt failed coverage, second succeeded
+    # on_retry fired once, for the first (failed) attempt, with total = 3 by default.
+    assert len(retried) == 1
+    assert "h63" in retried[0][0]
+    assert retried[0][1] == 1
+    assert retried[0][2] == 3
+
+
+def test_generate_gives_up_after_retries_exhausted(git_repo: Path, monkeypatch):
+    """A coverage gap that survives every attempt surfaces the SagaError after
+    exactly retries+1 tries."""
+    calls = _stub_run_model(monkeypatch)
+
+    def always_gap(chapters, hunks):
+        raise SagaError("1 hunk(s) not assigned to any chapter: h63.")
+
+    monkeypatch.setattr(gen, "validate_coverage", always_gap)
+
+    diff, sha = _diff_and_sha(git_repo)
+    with pytest.raises(SagaError, match="not assigned to any chapter"):
+        generate(
+            diff,
+            base="main",
+            head="feature",
+            commit_sha=sha,
+            model="claude-cli",
+            retries=2,
+        )
+    assert len(calls) == 3  # initial + 2 retries
+
+
+def test_generate_retries_zero_is_single_try(git_repo: Path, monkeypatch):
+    """--retries 0 means one attempt: no re-run, no on_retry."""
+    calls = _stub_run_model(monkeypatch)
+
+    def always_gap(chapters, hunks):
+        raise SagaError("1 hunk(s) not assigned to any chapter: h63.")
+
+    monkeypatch.setattr(gen, "validate_coverage", always_gap)
+
+    retried: list = []
+    diff, sha = _diff_and_sha(git_repo)
+    with pytest.raises(SagaError, match="not assigned to any chapter"):
+        generate(
+            diff,
+            base="main",
+            head="feature",
+            commit_sha=sha,
+            model="claude-cli",
+            retries=0,
+            on_retry=lambda *a: retried.append(a),
+        )
+    assert len(calls) == 1
+    assert retried == []
+
+
 def test_generate_wraps_provider_errors_as_sagaerror(git_repo: Path, monkeypatch):
     """A failure from the LLM client is surfaced as a SagaError, not a raw
     provider exception."""
