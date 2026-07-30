@@ -55,6 +55,7 @@ Full docs live at **<https://jakeberesford.github.io/saga/>**:
 - [Usage](https://jakeberesford.github.io/saga/usage.html): running on a branch or a PR, and every flag.
 - [Providers](https://jakeberesford.github.io/saga/providers.html): Anthropic, OpenAI, OpenRouter, local LLMs, and the Claude Code CLI.
 - [Reviewing](https://jakeberesford.github.io/saga/reviewing.html): leaving comments on a saga and publishing them to GitHub, or pulling them into your agent.
+- [CI](https://jakeberesford.github.io/saga/ci.html): rendering a saga per pull request in GitHub Actions.
 - [How it works](https://jakeberesford.github.io/saga/how-it-works.html): the pipeline, end to end.
 
 Contributing? See [CONTRIBUTING.md](CONTRIBUTING.md)

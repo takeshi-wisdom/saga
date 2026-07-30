@@ -1,6 +1,6 @@
 ---
 title: How it works
-nav_order: 6
+nav_order: 7
 ---
 
 # How it works
@@ -17,7 +17,3 @@ nav_order: 6
 5. `serve.py` serves that file on a loopback port derived from the `sagaId` and rewrites
    the comments block in place as you review; `comments.py` reads the same block to
    publish to GitHub or hand comments to an agent.
-
-## Not included (yet)
-
-- A GitHub Action to auto-generate saga on PRs.
