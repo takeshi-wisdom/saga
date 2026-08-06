@@ -1,14 +1,17 @@
 """Tests for the CLI entry point: argument handling, repo detection, intent
-loading, browser opening, and error-to-exit-code mapping. The LLM/render layers
-are stubbed — generation itself is covered in test_generate.py. The Typer app is
-driven through Typer's CliRunner, which reports the process exit code."""
+loading, browser opening, subcommand dispatch, and error-to-exit-code mapping.
+The LLM/render layers are stubbed — generation itself is covered in
+test_generate.py. The Typer app is driven through Typer's CliRunner, which
+reports the process exit code."""
 
+import json
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 import saga.cli as cli
+from saga import comments_block
 from saga.cli import app
 from saga.model import Chapter, Saga, SagaError
 
@@ -345,3 +348,99 @@ def test_main_retries_flag_is_passed_through(git_repo: Path, tmp_path, stub_pipe
         ],
     )
     assert stub_pipeline["generate"]["retries"] == 0
+
+
+def test_main_reports_a_retry_as_it_happens(git_repo: Path, tmp_path, monkeypatch):
+    """A silent re-run looks like a hang; the callback is what makes it visible."""
+
+    def retrying_generate(diff, *, base, head, commit_sha, on_retry, **kwargs):
+        on_retry(SagaError("2 hunks unassigned"), 0, 2)
+        return Saga(
+            branch=head,
+            base=base,
+            commit_sha="abc",
+            chapters=[Chapter(id="c1", title="t", summary="s", narration="n")],
+        )
+
+    monkeypatch.setattr(cli, "generate", retrying_generate)
+    monkeypatch.setattr(cli, "render", lambda *a, **k: "<html>saga</html>")
+    result = runner.invoke(
+        app, ["--repo", str(git_repo), "-o", str(tmp_path / "o.html"), "--no-open"]
+    )
+    assert result.exit_code == 0
+    assert "2 hunks unassigned — retrying (1/2)" in result.output
+
+
+# --- subcommand dispatch --------------------------------------------------
+#
+# `saga` takes an optional positional target *and* dispatches subcommands, which
+# click won't do on its own (the positional would swallow the subcommand name —
+# see SagaGroup). So each subcommand is driven through the real app, not by
+# calling its function.
+
+
+def _saga_file(path: Path, saga_id: str = "deadbeef") -> Path:
+    path.write_text(comments_block.render_block(comments_block.empty_envelope(saga_id)))
+    return path
+
+
+def test_serve_subcommand_serves_the_named_file(tmp_path, monkeypatch):
+    served = []
+    monkeypatch.setattr(cli, "serve_saga", lambda f, **k: served.append((f, k)))
+    result = runner.invoke(app, ["serve", str(tmp_path / "saga.html")])
+    assert result.exit_code == 0, result.output
+    assert Path(served[0][0]) == tmp_path / "saga.html"
+    assert served[0][1] == {"port": None, "open_browser": True}
+
+
+def test_serve_subcommand_passes_port_and_no_open(tmp_path, monkeypatch):
+    served = []
+    monkeypatch.setattr(cli, "serve_saga", lambda f, **k: served.append((f, k)))
+    result = runner.invoke(
+        app, ["serve", str(tmp_path / "saga.html"), "--port", "50000", "--no-open"]
+    )
+    assert result.exit_code == 0, result.output
+    assert served[0][1] == {"port": 50000, "open_browser": False}
+
+
+def test_serve_subcommand_saga_error_maps_to_exit_1(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise SagaError("it is not a servable saga")
+
+    monkeypatch.setattr(cli, "serve_saga", boom)
+    result = runner.invoke(app, ["serve", str(tmp_path / "saga.html")])
+    assert result.exit_code == 1
+    assert "error: it is not a servable saga" in result.output
+
+
+def test_comments_read_subcommand_prints_json(tmp_path):
+    path = _saga_file(tmp_path / "saga.html")
+    result = runner.invoke(app, ["comments", "read", str(path)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["inline"] == []
+
+
+def test_comments_read_missing_file_maps_to_exit_1(tmp_path):
+    result = runner.invoke(app, ["comments", "read", str(tmp_path / "nope.html")])
+    assert result.exit_code == 1
+    assert "no saga file at" in result.output
+
+
+def test_comments_push_outside_a_repo_errors(tmp_path):
+    outside = tmp_path / "plain"
+    outside.mkdir()
+    result = runner.invoke(
+        app,
+        ["comments", "push", str(tmp_path / "saga.html"), "--repo", str(outside)],
+    )
+    assert result.exit_code == 1
+    assert "not inside a git repository" in result.output
+
+
+def test_comments_push_missing_file_maps_to_exit_1(git_repo: Path, tmp_path):
+    result = runner.invoke(
+        app,
+        ["comments", "push", str(tmp_path / "nope.html"), "--repo", str(git_repo)],
+    )
+    assert result.exit_code == 1
+    assert "no saga file at" in result.output

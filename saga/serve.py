@@ -98,6 +98,10 @@ class _Handler(BaseHTTPRequestHandler):
         ``Origin``. Writes a ``403`` and returns ``False`` on any violation."""
         port = self._srv.server_address[1]
         host = self.headers.get("Host", "")
+        # rpartition, not partition: an IPv6 Host is "[::1]:<port>", so splitting
+        # on the *last* colon is what isolates the hostname. Both reject IPv6
+        # today because neither form is in the allowlist below — this is what
+        # would have to be right first if loopback IPv6 were ever allowed.
         hostname, _, host_port = host.rpartition(":")
         if hostname not in ("127.0.0.1", "localhost") or host_port != str(port):
             self._send_json(403, {"error": "bad host"})

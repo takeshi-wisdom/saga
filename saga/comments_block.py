@@ -9,6 +9,11 @@ file is untouched.
 
 Stdlib only — this is part of saga's dependency-free core.
 
+Every read and write here passes ``encoding="utf-8"`` explicitly. Comment bodies
+are arbitrary reviewer text, so falling back to the locale default would corrupt
+non-ASCII on any platform where that default isn't UTF-8. It reads as redundant
+wherever it already is (macOS, most Linux) — it isn't.
+
 The envelope shape (``schema`` 1)::
 
     {

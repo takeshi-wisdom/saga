@@ -95,13 +95,30 @@ def test_write_is_idempotent(tmp_path):
     assert path.read_text() == once
 
 
-def test_missing_sentinels_raise(tmp_path):
+_BROKEN_SENTINELS = [
+    ("neither", "<html><body>no block here</body></html>"),
+    ("start only", f"<html><body>\n{comments_block.START}\nunterminated\n</body>"),
+    ("end only", f"<html><body>\nunopened\n{comments_block.END}\n</body>"),
+]
+
+
+@pytest.mark.parametrize(
+    ("label", "text"), _BROKEN_SENTINELS, ids=[c[0] for c in _BROKEN_SENTINELS]
+)
+def test_a_half_present_block_is_refused_and_the_file_left_alone(tmp_path, label, text):
+    """One sentinel is as unusable as none.
+
+    Splicing against a sentinel that wasn't found would index from ``-1`` and
+    mangle the document — and the file is the durable store, so the only safe
+    answer is to refuse and write nothing.
+    """
     path = tmp_path / "plain.html"
-    path.write_text("<html><body>no block here</body></html>")
+    path.write_text(text)
     with pytest.raises(comments_block.SentinelsMissing):
         comments_block.read_envelope(path)
     with pytest.raises(comments_block.SentinelsMissing):
         comments_block.write_envelope(path, comments_block.empty_envelope("x"))
+    assert path.read_text() == text, label
 
 
 def test_extract_rejects_bad_json():
@@ -165,6 +182,46 @@ def test_validate_rejects_non_string_reply():
 def test_validate_rejects_bad_status_on_overall():
     with pytest.raises(comments_block.BlockError, match="status"):
         comments_block.validate_envelope({"overall": {"body": "ok", "status": "nope"}})
+
+
+# --- validate_envelope: the shape clauses ---------------------------------
+
+
+def test_validate_checks_file_notes_not_just_inline():
+    """The loop covers ``file`` as well as ``inline``, so a malformed file note is
+    rejected even when there are no inline comments at all."""
+    with pytest.raises(comments_block.BlockError, match="file"):
+        comments_block.validate_envelope({"file": [{"path": "a.py"}]})
+
+
+def test_validate_rejects_a_comment_missing_only_its_body():
+    with pytest.raises(comments_block.BlockError, match="body"):
+        comments_block.validate_envelope({"inline": [{"path": "a.py", "line": 1}]})
+
+
+def test_validate_rejects_a_comment_missing_only_its_path():
+    with pytest.raises(comments_block.BlockError, match="path"):
+        comments_block.validate_envelope({"inline": [{"body": "x", "line": 1}]})
+
+
+def test_validate_rejects_a_non_dict_comment():
+    """A scalar in the list must raise ``BlockError`` — not the ``TypeError`` that
+    membership-testing a non-container would produce."""
+    with pytest.raises(comments_block.BlockError):
+        comments_block.validate_envelope({"inline": [5]})
+
+
+def test_validate_requires_line_on_inline_comments_only():
+    with pytest.raises(comments_block.BlockError, match="line"):
+        comments_block.validate_envelope({"inline": [{"path": "a.py", "body": "x"}]})
+    # A file-level note is not line-addressed, so it needs no line.
+    env = {"file": [{"path": "a.py", "body": "x"}]}
+    assert comments_block.validate_envelope(env) is env
+
+
+def test_validate_rejects_overall_without_a_body():
+    with pytest.raises(comments_block.BlockError, match="overall"):
+        comments_block.validate_envelope({"overall": {"status": "open"}})
 
 
 def test_agent_fields_survive_a_write_round_trip(tmp_path):

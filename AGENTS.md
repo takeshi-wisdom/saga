@@ -18,6 +18,58 @@ Dev tools live in the PEP 735 `dev` group; install with `uv sync --group dev`.
 Run a single test with `uv run pytest tests/test_model.py::test_name`. Auto-fix
 formatting with `uv run ruff format .`.
 
+### Mutation testing (optional, not part of the gate)
+
+`scripts/mutation.sh` runs mutmut to check test *quality* rather than test
+presence: it mutates the source and reports which mutations no test objects to.
+Deliberately **not** in `scripts/check.sh` or CI. Install with
+`uv sync --group mutation`.
+
+`[tool.mutmut]` in `pyproject.toml` is the single source of truth for what gets
+mutated (`only_mutate`) and what is suppressed. `uv run mutmut browse` shows each
+survivor's diff interactively.
+
+`scripts/mutation.sh` reports survivors in two groups, because mutmut's string
+operator (which rewrites string *contents*: `"not found"` → `"XXnot foundXX"` or
+`"NOT FOUND"`) accounts for roughly three quarters of them and would otherwise
+bury the rest:
+
+- **Structural** — the code around the strings changed. Triage these.
+- **String contents only** — collapsed to a per-function count. Usually message
+  wording, or a case flip of something case-insensitive anyway (HTTP header
+  names and media types, Python codec names). Still listed, because a mutated
+  string *can* be behavioral: a bogus header name or a rewritten allowed-origin
+  literal lands here too.
+
+The grouping is a reading order, not a suppression list. `uv run mutmut results`
+still prints the flat list.
+
+Triage every survivor into one of three buckets. The score is not a target —
+driving it to 100% is impossible and the attempt produces brittle tests:
+
+1. **A real gap** — the mutation is a behavior change nothing asserts. Write the
+   test. This is the only bucket worth acting on.
+2. **Unreachable code** — the mutation changes nothing because the code can't be
+   reached. Delete the code and the mutant goes with it. Verify reachability
+   first: a survivor is equally consistent with "dead code" and "untested
+   load-bearing code", and those call for opposite fixes.
+3. **A provably equivalent mutant** — identical observable behavior, so no test
+   can kill it. Leave it. Every suite has some; they are a floor, not a backlog.
+
+Message prose is unkillable by design: tests assert on message *substrings*
+(`match="no chapters"`) precisely so wording stays free to change. Don't pin
+message text to kill a mutant.
+
+`do_not_mutate_patterns` suppresses prose that sits on a line of its own. It
+cannot help with `self._send_json(404, {"error": "not found"})`, because mutmut's
+suppression — patterns and `# pragma: no mutate` alike — is **line-granular**,
+and that line also carries the status code and the `error` key. Both are
+load-bearing (real gaps have been found in both), so silencing the line to
+silence its prose would cost more than it saves. That is why the split happens at
+report time instead. Audit any new pattern against the source before trusting it:
+the original prose regex silently suppressed `serve.py`'s allowed-origin literals,
+which are behavioral.
+
 ## What saga is
 
 `saga` is a CLI that turns a git diff into one self-contained static HTML page:

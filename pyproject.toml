@@ -43,6 +43,32 @@ saga = "saga.cli:app"
 # auth headers are scrubbed (see tests/conftest.py).
 [dependency-groups]
 dev = ["pytest", "vcrpy", "ruff", "ty"]
+# Mutation testing (experimental, not part of scripts/check.sh). Install with
+# `uv sync --group mutation` and run scripts/mutation.sh.
+mutation = ["mutmut>=3.7.0"]
+
+# Mutation testing. mutmut copies the tree into `mutants/` and runs the suite
+# against mutated source, so `source_paths` must cover everything the tests
+# import (the whole package) while `only_mutate` narrows what actually gets
+# mutated — currently model.py, the pure stdlib core. Package data (prompts/,
+# assets/) is not .py, so mutmut won't copy it on its own; also_copy does.
+[tool.mutmut]
+source_paths = ["saga"]
+only_mutate = ["saga/model.py", "saga/comments_block.py", "saga/serve.py"]
+also_copy = ["saga/prompts", "saga/assets", "saga/saga.html"]
+# mutmut caches a verdict per mutant and invalidates it from source hashes only,
+# so editing a *test* would otherwise replay stale results — exactly backwards
+# for this workflow, where the point is to re-check after changing tests.
+# Registering tests/ as an invalidation input makes a test edit rerun everything.
+cache_invalidation_files = ["tests/*.py"]
+on_dependency_change = "rerun"
+# Error-message prose is data, not behavior: the tests assert on substrings
+# (`match="no chapters"`) precisely so wording stays free to change. Mutating
+# that prose can only produce survivors no good test would kill, so skip those
+# lines — a `raise ...(...)` line, or a line holding only a message string.
+# The message pattern requires an interior space so it matches prose and not
+# behavioral single-token literals like the allowed origins in serve.py.
+do_not_mutate_patterns = ['raise \w+\(', '^\s+f?"[^"]* [^"]*"[,)]?$']
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -63,6 +89,12 @@ extend-immutable-calls = ["typer.Option", "typer.Argument", "pathlib.Path.cwd"]
 
 [tool.ty.environment]
 python-version = "3.11"
+
+# scripts/mutation_report.py imports mutmut, which lives in the optional
+# `mutation` group — CI installs only `dev`, so type-checking it there would fail
+# on an unresolved import for a tool that is deliberately not part of the gate.
+[tool.ty.src]
+exclude = ["scripts/mutation_report.py"]
 
 # The prompt (prompts/) and static assets (assets/) live inside the package, so
 # hatchling ships them in the wheel automatically — they resolve relative to the

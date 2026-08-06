@@ -64,7 +64,7 @@ def _file_path_from_preamble(preamble: str) -> str:
         if line.startswith("+++ "):
             target = line[4:].strip()
             if target and target != "/dev/null":
-                return target[2:] if target.startswith(("a/", "b/")) else target
+                return target[2:] if target.startswith("b/") else target
     m = re.search(r"^diff --git a/.* b/(.*)$", preamble, re.MULTILINE)
     return m.group(1).strip() if m else ""
 

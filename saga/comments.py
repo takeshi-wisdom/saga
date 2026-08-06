@@ -188,8 +188,10 @@ def create_github_review(repo_root: Path, envelope: dict, meta: dict) -> str:
     if not payload:
         return "No comments to push."
 
-    pr_number, pr_url = _pr_info(repo_root, meta.get("branch"))
+    # Both gh calls are inside the guard: the PR lookup runs first, so a missing
+    # gh surfaces there, not on the review POST.
     try:
+        pr_number, pr_url = _pr_info(repo_root, meta.get("branch"))
         result = _gh(
             repo_root,
             "api",

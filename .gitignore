@@ -16,3 +16,8 @@ dist/
 docs/plans/
 saga.html
 scripts/release.sh
+
+# mutmut mutation testing (scripts/mutation.sh)
+mutants/
+.mutmut-cache
+mutmut-stats.json

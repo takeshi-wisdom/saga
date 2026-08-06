@@ -65,6 +65,70 @@ def test_files_without_hunks_are_skipped():
     assert parse_hunks(rename_only) == []
 
 
+def test_hunkless_file_block_does_not_truncate_later_files():
+    """A hunk-less block (here a pure rename) between two changed files must be
+    skipped without dropping the files after it — every later hunk still has to
+    reach ``validate_coverage``, or the coverage invariant passes on a partial
+    parse."""
+    diff = (
+        "diff --git a/foo.py b/foo.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/foo.py\n"
+        "+++ b/foo.py\n"
+        "@@ -1,3 +1,3 @@\n"
+        " a\n"
+        "-b\n"
+        "+B\n"
+        " c\n"
+        "diff --git a/old.py b/renamed.py\n"
+        "similarity index 100%\n"
+        "rename from old.py\n"
+        "rename to renamed.py\n"
+        "diff --git a/bar.py b/bar.py\n"
+        "index 4444444..5555555 100644\n"
+        "--- a/bar.py\n"
+        "+++ b/bar.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        " p\n"
+        "+q\n"
+        " r\n"
+    )
+    hunks = parse_hunks(diff)
+    assert [(h.id, h.file_path) for h in hunks] == [("h0", "foo.py"), ("h1", "bar.py")]
+    # Each body stops at its own file block — the rename's lines belong to
+    # neither hunk.
+    assert hunks[0].body == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"
+    assert hunks[1].body == "@@ -1,2 +1,3 @@\n p\n+q\n r\n"
+
+
+def test_hunks_within_one_file_do_not_bleed_into_each_other():
+    """With three hunks in one file, each body must end at the *next* ``@@``."""
+    diff = (
+        "diff --git a/multi.py b/multi.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/multi.py\n"
+        "+++ b/multi.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-one\n"
+        "+ONE\n"
+        " two\n"
+        "@@ -10,2 +10,2 @@\n"
+        "-ten\n"
+        "+TEN\n"
+        " eleven\n"
+        "@@ -20,2 +20,2 @@\n"
+        "-twenty\n"
+        "+TWENTY\n"
+        " lastline\n"
+    )
+    hunks = parse_hunks(diff)
+    assert [h.id for h in hunks] == ["h0", "h1", "h2"]
+    assert hunks[0].body == "@@ -1,2 +1,2 @@\n-one\n+ONE\n two\n"
+    assert hunks[1].body == "@@ -10,2 +10,2 @@\n-ten\n+TEN\n eleven\n"
+    assert hunks[2].body == "@@ -20,2 +20,2 @@\n-twenty\n+TWENTY\n lastline\n"
+    assert reconstruct_diff(hunks) == diff
+
+
 def test_reconstruct_full_diff_roundtrips():
     hunks = parse_hunks(TWO_FILE_DIFF)
     assert reconstruct_diff(hunks) == TWO_FILE_DIFF
@@ -133,6 +197,60 @@ def test_deleted_file_path_falls_back_to_diff_git_header():
     )
     hunks = parse_hunks(delete_diff)
     assert [h.file_path for h in hunks] == ["gone.py"]
+
+
+def test_noprefix_diff_path_comes_from_the_plus_line():
+    """With ``diff.noprefix`` set in the user's git config, git emits no
+    ``a/``/``b/`` prefixes, so the ``diff --git`` fallback regex cannot match at
+    all. The ``+++`` line is then the only usable source of the path."""
+    noprefix = (
+        "diff --git foo.py foo.py\n"
+        "index 1111111..2222222 100644\n"
+        "--- foo.py\n"
+        "+++ foo.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " a\n"
+        "-b\n"
+        "+B\n"
+    )
+    hunks = parse_hunks(noprefix)
+    assert [h.file_path for h in hunks] == ["foo.py"]
+
+
+def test_path_containing_b_slash_is_not_truncated():
+    """A path with ``" b/"`` inside it makes the greedy fallback regex backtrack to
+    the *last* ``" b/"`` and yield only ``name.txt``. The ``+++`` line carries the
+    whole path. (git appends a tab after paths containing spaces; it is stripped.)"""
+    spacey = (
+        "diff --git a/spacey b/name.txt b/spacey b/name.txt\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/spacey b/name.txt\t\n"
+        "+++ b/spacey b/name.txt\t\n"
+        "@@ -1 +1 @@\n"
+        "-p\n"
+        "+q\n"
+    )
+    hunks = parse_hunks(spacey)
+    assert [h.file_path for h in hunks] == ["spacey b/name.txt"]
+
+
+def test_noprefix_deleted_file_has_no_recoverable_path():
+    """The one case where both sources fail: ``diff.noprefix`` *and* a deletion.
+    The ``+++`` side is ``/dev/null`` and the fallback regex needs the ``a/`` prefix
+    that isn't there, so the path comes back empty. This characterizes the gap
+    rather than blessing it — closing it needs a prefix-agnostic fallback."""
+    noprefix_delete = (
+        "diff --git gone.py gone.py\n"
+        "deleted file mode 100644\n"
+        "index 1111111..0000000\n"
+        "--- gone.py\n"
+        "+++ /dev/null\n"
+        "@@ -1,2 +0,0 @@\n"
+        "-a\n"
+        "-b\n"
+    )
+    hunks = parse_hunks(noprefix_delete)
+    assert [h.file_path for h in hunks] == [""]
 
 
 def test_chapter_dict_roundtrip():
