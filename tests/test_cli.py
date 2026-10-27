@@ -193,6 +193,18 @@ def test_main_opens_browser_by_default(
     assert opened and opened[0].startswith("file://")
 
 
+def test_every_run_announces_its_version_on_stderr(tmp_path, monkeypatch):
+    """The banner is on stderr so `comments read` JSON on stdout stays clean."""
+    from importlib.metadata import version as package_version
+
+    served = []
+    monkeypatch.setattr(cli, "serve_saga", lambda f, **k: served.append(f))
+    result = runner.invoke(app, ["serve", str(tmp_path / "saga.html")])
+    assert result.exit_code == 0
+    assert f"saga {package_version('saga-cli')}" in result.stderr
+    assert result.stdout == ""
+
+
 def test_version_flag_prints_version_and_exits():
     """--version reports the installed version and exits before any generation."""
     from importlib.metadata import version as package_version
@@ -289,6 +301,20 @@ def test_main_interactive_auto_serves_the_output(
     assert result.exit_code == 0
     assert served and Path(served[0][0]) == out
     assert served[0][1]["open_browser"] is True
+
+
+def test_main_passes_port_through_to_auto_serve(
+    git_repo: Path, tmp_path, stub_pipeline, monkeypatch
+):
+    served = []
+    monkeypatch.setattr(cli, "serve_saga", lambda f, **k: served.append((f, k)))
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    out = tmp_path / "o.html"
+    result = runner.invoke(
+        app, ["--repo", str(git_repo), "-o", str(out), "--port", "4200"]
+    )
+    assert result.exit_code == 0
+    assert served[0][1]["port"] == 4200
 
 
 def test_main_no_serve_skips_serving_even_interactively(
@@ -417,7 +443,7 @@ def test_comments_read_subcommand_prints_json(tmp_path):
     path = _saga_file(tmp_path / "saga.html")
     result = runner.invoke(app, ["comments", "read", str(path)])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["inline"] == []
+    assert json.loads(result.stdout)["inline"] == []
 
 
 def test_comments_read_missing_file_maps_to_exit_1(tmp_path):

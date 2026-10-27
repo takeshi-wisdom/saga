@@ -137,6 +137,47 @@ def test_make_server_uses_derived_port_when_free(saga_file):
         server.server_close()
 
 
+def test_make_server_honours_an_explicit_port_outside_the_dynamic_range(saga_file):
+    # Find a free port below _PORT_LOW: the old bind loop folded such ports
+    # into the dynamic range, so --port 4200 silently served elsewhere.
+    for wanted in range(20000, serve._PORT_LOW):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", wanted))
+            except OSError:
+                continue
+        break
+    else:
+        pytest.skip("no free port below the dynamic range")
+    assert wanted < serve._PORT_LOW
+    server, port, _ = serve.make_server(saga_file, port=wanted)
+    try:
+        assert port == wanted
+        assert server.server_address[1] == wanted
+    finally:
+        server.server_close()
+
+
+def test_make_server_reports_the_bound_port_for_port_zero(saga_file):
+    # --port 0 asks the OS for any free port; the returned port must be the
+    # one actually bound, not the literal 0, or the printed URL is unusable.
+    server, port, _ = serve.make_server(saga_file, port=0)
+    try:
+        assert port != 0
+        assert port == server.server_address[1]
+    finally:
+        server.server_close()
+
+
+def test_make_server_fails_loudly_when_the_explicit_port_is_taken(saga_file):
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        taken = holder.getsockname()[1]
+        with pytest.raises(SagaError, match=str(taken)):
+            serve.make_server(saga_file, port=taken)
+
+
 # --- endpoints & guards ---------------------------------------------------
 
 

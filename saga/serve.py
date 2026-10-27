@@ -205,9 +205,11 @@ def make_server(
     """Build (but don't run) the server for *file_path*.
 
     Reads the sagaId from the file's embedded block (raising ``SagaError`` if it
-    isn't a servable saga), mints an in-memory token, and binds loopback on the
-    derived port, scanning upward if it's taken. Returns ``(server, port,
-    token)``. Split out from ``serve`` so tests can drive it without a TTY.
+    isn't a servable saga), mints an in-memory token, and binds loopback. An
+    explicit *port* is bound as given and raises ``SagaError`` if it's taken;
+    otherwise the derived port is used, scanning upward if it's taken. Returns
+    ``(server, port, token)``. Split out from ``serve`` so tests can drive it
+    without a TTY.
     """
     file_path = Path(file_path)
     try:
@@ -224,7 +226,23 @@ def make_server(
         raise SagaError(f"{file_path} has no sagaId; regenerate it with this version.")
 
     token = token or secrets.token_urlsafe(32)
-    start = port if port else derive_port(saga_id)
+    if port is not None:
+        # The reviewer asked for this exact port; honour it rather than folding
+        # it into the dynamic range the derived port lives in.
+        try:
+            server = SagaServer(
+                ("127.0.0.1", port),
+                _Handler,
+                saga_file=file_path,
+                saga_id=saga_id,
+                token=token,
+            )
+        except OSError as e:
+            raise SagaError(f"could not bind 127.0.0.1:{port}: {e}") from e
+        # Report the port the socket actually bound: `--port 0` asks the OS for
+        # any free port, and echoing the request back would print `:0`.
+        return server, server.server_address[1], token
+    start = derive_port(saga_id)
     span = _PORT_HIGH - _PORT_LOW + 1
     for i in range(span):
         candidate = _PORT_LOW + (((start - _PORT_LOW) + i) % span)

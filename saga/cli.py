@@ -200,8 +200,17 @@ def main(
             "--no-serve writes and exits"
         ),
     ),
+    port: int | None = typer.Option(
+        None,
+        "--port",
+        help="port for the auto-serve (default: derived from the saga id)",
+    ),
 ) -> None:
     """Generate a self-contained PR saga as static HTML."""
+    # Say which build is running before doing anything, so a reviewer can tell
+    # an editable checkout from a published release. Stderr keeps `comments
+    # read` JSON on stdout clean.
+    typer.echo(f"saga {package_version('saga-cli')}", err=True)
     if ctx.invoked_subcommand is not None:
         return
 
@@ -272,7 +281,7 @@ def main(
     # nor publish). Non-interactive runs (CI, PR-URL batch) or --no-serve just
     # write the file, optionally opening it as a static page.
     if serve and _interactive():
-        serve_saga(output, open_browser=open_browser)
+        serve_saga(output, port=port, open_browser=open_browser)
     elif open_browser:
         webbrowser.open(output.resolve().as_uri())
 
