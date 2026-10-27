@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from saga.diff import compute_diff
-from saga.model import Chapter, Saga
+from saga.model import Chapter, Saga, SagaError
 
 # ``saga.render`` the attribute is the re-exported function (public API), so
 # reach the module — which the tests monkeypatch — through the import system.
@@ -102,6 +102,25 @@ def test_build_payload_skips_unknown_hunk_ids(git_repo: Path):
     payload = render_mod.build_payload(saga, _feature_diff(git_repo))
     assert "h99" not in payload["chapters"][0]["diff"]
     assert "diff --git a/foo.py" in payload["chapters"][0]["diff"]
+
+
+def test_build_payload_slices_ranged_references(git_repo: Path):
+    """``h2:1-1`` renders only the first added line of new.txt, under a header
+    recomputed for the slice, so diff2html numbers it as the full diff would."""
+    saga = _saga_for()
+    saga.chapters[1].hunks = ["h2:1-1"]
+    payload = render_mod.build_payload(saga, _feature_diff(git_repo))
+    diff = payload["chapters"][1]["diff"]
+    assert "diff --git a/new.txt b/new.txt" in diff
+    assert "@@ -0,0 +1,1 @@\n+hello\n" in diff
+    assert "+world" not in diff
+
+
+def test_build_payload_rejects_invalid_range(git_repo: Path):
+    saga = _saga_for()
+    saga.chapters[1].hunks = ["h2:1-9"]
+    with pytest.raises(SagaError, match="h2:1-9 is out of range"):
+        render_mod.build_payload(saga, _feature_diff(git_repo))
 
 
 def test_render_produces_self_contained_document(git_repo: Path, stub_vendored):

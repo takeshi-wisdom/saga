@@ -18,7 +18,7 @@ from urllib.request import urlopen
 
 from . import comments_block
 from .diff import DiffResult
-from .model import Saga, parse_hunks, reconstruct_diff
+from .model import HunkRef, Saga, parse_hunks, reconstruct_diff
 
 _ASSETS = Path(__file__).resolve().parent / "assets"
 
@@ -100,16 +100,21 @@ def build_payload(saga: Saga, diff: DiffResult, file_links: dict | None = None) 
     """Attach each chapter's reconstructed diff to the saga for the client.
 
     The hunk map is built from the same *diff* generation used, so every stored
-    hunk id resolves to its diff text — whether the diff came from local git or
-    a fetched PR. *file_links* tells the client how to turn each diff file path
-    into a link (a local editor/file URL, or a GitHub blob URL); ``None`` leaves
-    the paths as plain text.
+    hunk reference resolves to its diff text — whether the diff came from local
+    git or a fetched PR. A whole-hunk reference (``h3``) selects the hunk; a
+    ranged one (``h3:6-23``) selects a slice of it. References to a hunk id
+    absent from the diff are dropped. *file_links* tells the client how to turn
+    each diff file path into a link (a local editor/file URL, or a GitHub blob
+    URL); ``None`` leaves the paths as plain text.
     """
     hmap = {h.id: h for h in parse_hunks(diff.diff_text)}
     chapters = []
     for ch in saga.chapters:
         d = ch.to_dict()
-        d["diff"] = reconstruct_diff([hmap[h] for h in ch.hunks if h in hmap])
+        refs = [HunkRef.parse(r) for r in ch.hunks]
+        d["diff"] = reconstruct_diff(
+            [r.resolve(hmap[r.hunk_id]) for r in refs if r.hunk_id in hmap]
+        )
         chapters.append(d)
     return {
         "branch": saga.branch,

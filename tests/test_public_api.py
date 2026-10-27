@@ -12,6 +12,7 @@ EXPECTED = {
     "Saga",
     "Chapter",
     "Hunk",
+    "HunkRef",
     "parse_hunks",
     "reconstruct_diff",
     "validate_coverage",

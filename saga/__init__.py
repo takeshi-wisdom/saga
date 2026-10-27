@@ -16,6 +16,7 @@ from .generate import generate
 from .model import (
     Chapter,
     Hunk,
+    HunkRef,
     Saga,
     SagaError,
     parse_hunks,
@@ -38,6 +39,7 @@ __all__ = [
     "Saga",
     "Chapter",
     "Hunk",
+    "HunkRef",
     "parse_hunks",
     "reconstruct_diff",
     "validate_coverage",

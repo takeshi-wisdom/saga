@@ -51,11 +51,18 @@ The pure, stdlib-only core.
 
 - **`Saga`**, **`Chapter`**, **`Hunk`** — the persisted dataclasses.
 - **`parse_hunks(diff_text) -> list[Hunk]`** — split a unified diff into
-  stable-id (`h0, h1, …`) hunks.
+  stable-id (`h0, h1, …`) hunks. `Hunk.lines` is the body after the `@@` line;
+  its 1-based ordinals are what a line range addresses.
+- **`HunkRef`** — how `Chapter.hunks` points at a hunk: `h3` for the whole
+  hunk, `h3:6-23` for lines 6–23 of it, `h3:6` for one line. `HunkRef.parse(ref)` reads that
+  grammar; `ref.resolve(hunk)` returns the hunk or its slice (a valid hunk with
+  a recomputed `@@` header, padded with up to three context lines each side).
 - **`reconstruct_diff(hunks) -> str`** — rebuild a valid unified diff for any
   subset of hunks (same anchors as the full view).
 - **`validate_coverage(chapters, hunks) -> None`** — enforce the hard invariant
-  that every hunk belongs to at least one chapter; raises `SagaError` on a gap.
+  that every hunk is referenced and every non-blank changed line belongs to
+  at least one chapter; raises `SagaError` on a gap, a malformed reference, or
+  an invalid range.
 - **`SagaError`** — the exception raised for anything user-facing across the
   pipeline.
 

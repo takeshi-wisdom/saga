@@ -61,6 +61,31 @@ def test_labeled_diff_heads_each_hunk_with_id():
     assert "@@ -1,2 +1,2 @@" in out
 
 
+def test_labeled_diff_numbers_lines_within_each_hunk():
+    """Ordinals are what a ``h0:2-3`` reference means, so they must match
+    ``Hunk.lines`` and restart at 1 for every hunk."""
+    two_hunks = TWO_FILE_DIFF + "@@ -5,1 +5,2 @@\n c\n+d\n"
+    hunks = parse_hunks(two_hunks)
+    lines = labeled_diff(hunks).split("\n")
+    assert lines == [
+        "### HUNK h0 — foo.py  (@@ -1,2 +1,2 @@)",
+        "1  a",
+        "2 -b",
+        "3 +B",
+        "### HUNK h1 — foo.py  (@@ -5,1 +5,2 @@)",
+        "1  c",
+        "2 +d",
+    ]
+
+
+def test_labeled_diff_right_aligns_ordinals_past_nine():
+    body = "".join(f"+{i}\n" for i in range(12))
+    diff = f"diff --git a/n b/n\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,12 @@\n{body}"
+    out = labeled_diff(parse_hunks(diff)).split("\n")
+    assert out[1] == " 1 +0"
+    assert out[12] == "12 +11"
+
+
 def test_build_message_includes_intent_commits_and_diff():
     from saga.diff import DiffResult
 

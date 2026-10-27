@@ -8,9 +8,12 @@ nav_order: 7
 1. `diff.py` computes `git diff base...head` (no checkout) and the commit list —
    or, given a PR URL, fetches the same diff and metadata from GitHub via `gh`.
 2. `model.py` splits the diff into stable-id hunks (`h0, h1, …`).
-3. `generate.py` sends the labeled diff + commits (+ optional intent) to the chosen
-   model via `instructor`, which returns chapters as schema-validated JSON. Coverage
-   is **re-validated in code** — every hunk must belong to a chapter or generation fails.
+3. `generate.py` sends the labeled diff (every line numbered within its hunk) +
+   commits (+ optional intent) to the chosen model via `instructor`, which returns
+   chapters as schema-validated JSON. A chapter references whole hunks (`h3`) or
+   line ranges of them (`h3:6-23`), so one git hunk can be split across chapters.
+   Coverage is **re-validated in code** — every changed line must belong to a
+   chapter or generation fails.
 4. `render.py` reconstructs each chapter's diff and inlines everything into one
    self-contained HTML file, including an empty comments block (`comments_block.py`) and a
    per-file `sagaId`.

@@ -5,10 +5,12 @@ import pytest
 
 from saga.model import (
     Chapter,
+    HunkRef,
     Saga,
     SagaError,
     parse_hunks,
     reconstruct_diff,
+    slice_hunk,
     validate_coverage,
 )
 
@@ -146,8 +148,163 @@ def test_reconstruct_subset_groups_by_file():
     assert "@@ -10,2 +10,3 @@" in chapter  # h1 included
 
 
+# One hunk with two separate edits: ``b``→``B`` near the top, ``e``/``f``
+# inserted lower down, with context between — the shape git produces when two
+# nearby functions change.
+TWO_EDIT_HUNK = """\
+diff --git a/two.py b/two.py
+--- a/two.py
++++ b/two.py
+@@ -10,6 +10,8 @@ def outer():
+ a
+-b
++B
+ c
+ d
++e
++f
+ g
+ h
+"""
+
+
+def test_hunk_lines_are_the_body_after_the_header():
+    (hunk,) = parse_hunks(TWO_EDIT_HUNK)
+    assert hunk.lines == [" a", "-b", "+B", " c", " d", "+e", "+f", " g", " h"]
+
+
+def test_hunk_ref_parses_whole_ranged_and_single_line_forms():
+    assert HunkRef.parse("h3") == HunkRef("h3")
+    assert HunkRef.parse("h3:6-23") == HunkRef("h3", 6, 23)
+    # A model naming one line writes ``h3:6``, not ``h3:6-6``; accept it.
+    assert HunkRef.parse("h3:6") == HunkRef("h3", 6, 6)
+
+
+@pytest.mark.parametrize("ref", ["3", "h3:", "h3:6-", "h3:a-b", "h3 : 6-23", "H3"])
+def test_hunk_ref_rejects_malformed(ref):
+    with pytest.raises(SagaError, match="Malformed hunk reference"):
+        HunkRef.parse(ref)
+
+
+def test_slice_hunk_recomputes_header_and_pads_with_context_only():
+    (hunk,) = parse_hunks(TWO_EDIT_HUNK)
+    # Lines 6-7 (``+e``, ``+f``). Backward padding stops at ``+B`` (a change
+    # belonging to the other edit) after two context lines; forward takes two.
+    lower = slice_hunk(hunk, 6, 7)
+    assert lower.id == "h0:6-7"
+    assert lower.file_path == hunk.file_path
+    assert lower.preamble == hunk.preamble
+    assert lower.body == "@@ -12,4 +12,6 @@\n c\n d\n+e\n+f\n g\n h\n"
+    # Lines 2-3 (``-b``/``+B``): one context line above, two below.
+    upper = slice_hunk(hunk, 2, 3)
+    assert upper.body == "@@ -10,4 +10,4 @@\n a\n-b\n+B\n c\n d\n"
+
+
+def test_slice_hunk_of_pure_addition_has_no_padding_and_zero_old_side():
+    new_file = parse_hunks(TWO_FILE_DIFF)[2]  # @@ -0,0 +1,2 @@
+    assert slice_hunk(new_file, 2, 2).body == "@@ -0,0 +2,1 @@\n+world\n"
+
+
+def test_slice_hunk_skips_no_newline_marker_when_counting():
+    diff = (
+        "diff --git a/t.txt b/t.txt\n--- a/t.txt\n+++ b/t.txt\n"
+        "@@ -1,2 +1,2 @@\n-x\n+X\n\\ No newline at end of file\n-y\n+Y\n"
+    )
+    (hunk,) = parse_hunks(diff)
+    # The marker (ordinal 3) sits on neither side, so ``-y`` is still old line 2.
+    assert slice_hunk(hunk, 4, 5).body == "@@ -2,1 +2,1 @@\n-y\n+Y\n"
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "msg"),
+    [
+        (0, 2, "out of range"),
+        (8, 10, "out of range"),
+        (3, 2, "out of range"),
+        (4, 5, "no changed lines"),
+    ],
+)
+def test_slice_hunk_rejects_bad_ranges(start, end, msg):
+    (hunk,) = parse_hunks(TWO_EDIT_HUNK)
+    with pytest.raises(SagaError, match=msg):
+        slice_hunk(hunk, start, end)
+
+
+def test_hunk_ref_resolve_returns_whole_hunk_or_slice():
+    (hunk,) = parse_hunks(TWO_EDIT_HUNK)
+    assert HunkRef.parse("h0").resolve(hunk) is hunk
+    assert HunkRef.parse("h0:6-7").resolve(hunk) == slice_hunk(hunk, 6, 7)
+
+
+def test_reconstruct_slices_of_one_hunk_share_the_preamble():
+    (hunk,) = parse_hunks(TWO_EDIT_HUNK)
+    out = reconstruct_diff([slice_hunk(hunk, 2, 3), slice_hunk(hunk, 6, 7)])
+    assert out.count("diff --git a/two.py") == 1
+    assert out.count("\n@@ ") == 2
+
+
 def _chapter(cid, hunks):
     return Chapter(id=cid, title="t", summary="s", narration="n", hunks=hunks)
+
+
+def test_validate_coverage_accepts_ranges_that_tile_a_hunk():
+    hunks = parse_hunks(TWO_EDIT_HUNK)
+    chapters = [_chapter("ch1", ["h0:2-3"]), _chapter("ch2", ["h0:6-7"])]
+    validate_coverage(chapters, hunks)  # no raise
+
+
+def test_validate_coverage_reports_gaps_as_pasteable_references():
+    hunks = parse_hunks(TWO_FILE_DIFF + TWO_EDIT_HUNK)  # h0 h1 h2 h3
+    chapters = [_chapter("ch1", ["h0", "h1", "h2:1", "h3:2-3"])]
+    with pytest.raises(SagaError, match=r"h2:2, h3:6-7\."):
+        validate_coverage(chapters, hunks)
+
+
+# A hunk whose two functions are separated by an added blank line — the seam a
+# model splitting at function boundaries leaves uncovered.
+BLANK_SEAM_HUNK = """\
+diff --git a/seam.py b/seam.py
+--- /dev/null
++++ b/seam.py
+@@ -0,0 +1,5 @@
++def one():
++    pass
++
++def two():
++    pass
+"""
+
+
+def test_validate_coverage_does_not_require_blank_changed_lines():
+    hunks = parse_hunks(BLANK_SEAM_HUNK)
+    chapters = [_chapter("ch1", ["h0:1-2"]), _chapter("ch2", ["h0:4-5"])]
+    validate_coverage(chapters, hunks)  # line 3 (``+``) needs no chapter
+
+
+def test_validate_coverage_still_requires_every_hunk_to_be_referenced():
+    """A hunk of only blank-line changes has no line that needs covering, but it
+    must still appear somewhere — the saga shows the whole diff."""
+    blank_only = (
+        "diff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -1,2 +1,3 @@\n a\n+\n b\n"
+    )
+    hunks = parse_hunks(TWO_FILE_DIFF + blank_only)  # h3 is the blank-only hunk
+    with pytest.raises(SagaError, match=r"chapter: h3\."):
+        validate_coverage([_chapter("ch1", ["h0", "h1", "h2"])], hunks)
+    validate_coverage([_chapter("ch1", ["h0", "h1", "h2", "h3"])], hunks)
+
+
+def test_validate_coverage_rejects_invalid_range():
+    hunks = parse_hunks(TWO_FILE_DIFF)
+    chapters = [_chapter("ch1", ["h0", "h1", "h2:1-5"])]
+    with pytest.raises(SagaError, match="h2:1-5 is out of range"):
+        validate_coverage(chapters, hunks)
+
+
+def test_validate_coverage_rejects_malformed_reference():
+    hunks = parse_hunks(TWO_FILE_DIFF)
+    chapters = [_chapter("ch1", ["h0", "h1", "h2:1-"])]
+    with pytest.raises(SagaError, match="Malformed hunk reference"):
+        validate_coverage(chapters, hunks)
 
 
 def test_validate_coverage_accepts_full_coverage():

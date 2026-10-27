@@ -91,13 +91,17 @@ The pipeline runs left to right; `cli.py` (`main`) orchestrates it:
 - **`model.py`** — the pure, stdlib-only core. `parse_hunks` splits a unified
   diff into stable-id (`h0, h1, …`) `Hunk`s; `reconstruct_diff` rebuilds a valid
   unified diff for any subset so the browser renders one chapter with the same
-  anchors as the full view. `Chapter`/`Saga` are the persisted dataclasses.
-  `validate_coverage` enforces **the hard invariant: every hunk belongs to at
-  least one chapter** — it raises `SagaError` on any gap, and nothing the LLM
-  returns is trusted until it passes.
+  anchors as the full view. A chapter references a hunk whole (`h3`) or by a
+  line range (`h3:6-23`); `HunkRef` parses that grammar and `slice_hunk` cuts
+  the range out as a valid hunk of its own, so one git hunk can be split across
+  chapters. `Chapter`/`Saga` are the persisted dataclasses. `validate_coverage`
+  enforces **the hard invariant: every changed line belongs to at least one
+  chapter** — it raises `SagaError` on any gap, and nothing the LLM returns is
+  trusted until it passes.
 
 - **`generate.py`** — one structured LLM call. The prompt (`prompts/saga.md`,
-  shipped in the wheel) plus the labeled diff go in; schema-validated JSON comes
+  shipped in the wheel) plus the labeled diff — every line numbered within its
+  hunk, so the model can name a range — go in; schema-validated JSON comes
   back. Provider is a `provider/model` string dispatched through `instructor`
   (`anthropic`/`openai`/`openrouter`, `local/` for Ollama/LM Studio, and
   `claude-cli` which shells out to the logged-in Claude Code CLI). A chapter-count

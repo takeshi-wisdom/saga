@@ -136,12 +136,19 @@ def _to_chapter(c: _ChapterOut) -> Chapter:
 
 
 def labeled_diff(hunks: list[Hunk]) -> str:
-    """Render the diff for the prompt with each hunk headed by its stable id."""
+    """Render the diff for the prompt: each hunk headed by its stable id, each
+    of its lines prefixed with its 1-based ordinal within the hunk.
+
+    The ordinals are what let the model split a hunk — ``h3:6-23`` names lines
+    it can see numbered — so they must match ``Hunk.lines`` exactly. The ``@@``
+    header rides on the ``### HUNK`` line and is not numbered.
+    """
     out: list[str] = []
     for h in hunks:
-        first = h.body.splitlines()[0] if h.body else ""
-        out.append(f"### HUNK {h.id} — {h.file_path}  ({first.strip()})")
-        out.append(h.body.rstrip("\n"))
+        header = h.body.split("\n", 1)[0]
+        out.append(f"### HUNK {h.id} — {h.file_path}  ({header.strip()})")
+        width = len(str(len(h.lines)))
+        out.extend(f"{i:>{width}} {line}" for i, line in enumerate(h.lines, 1))
     return "\n".join(out)
 
 

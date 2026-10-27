@@ -8,9 +8,12 @@ tell a coherent story. This module is the pure, side-effect-light core:
   valid unified-diff string for any subset of them — so the browser can render a
   single chapter through diff2html with the *same* file/line anchors the full
   diff uses.
+* ``HunkRef`` is how a chapter points at a hunk: the whole hunk (``h3``) or a
+  range of its lines (``h3:6-23``). ``slice_hunk`` cuts that range out as a
+  valid hunk of its own, so one git hunk can be split across chapters.
 * ``Chapter``/``Saga`` are the persisted shape (``to_dict``/``from_dict``).
-* ``validate_coverage`` enforces the hard invariant: every hunk belongs to at
-  least one chapter. It raises ``SagaError`` loudly on any gap.
+* ``validate_coverage`` enforces the hard invariant: every changed line belongs
+  to at least one chapter. It raises ``SagaError`` loudly on any gap.
 
 Stdlib only — this is the standalone core and has no external dependencies.
 """
@@ -52,6 +55,20 @@ class Hunk:
     file_path: str
     preamble: str
     body: str
+
+    @property
+    def lines(self) -> list[str]:
+        """The hunk's lines after the ``@@`` header, split on ``\\n`` exactly as
+        ``parse_hunks`` split the diff.
+
+        Ordinal ``n`` (1-based) into this list is the line a ``HunkRef`` range
+        addresses — and the number the prompt prints beside that line, so the
+        model and the slicer agree on what ``h3:6-23`` means.
+        """
+        lines = self.body.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()  # the body's trailing newline
+        return lines[1:]
 
 
 def _file_path_from_preamble(preamble: str) -> str:
@@ -120,6 +137,128 @@ def reconstruct_diff(hunks: list[Hunk]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Hunk references / slicing
+# ---------------------------------------------------------------------------
+
+_HUNK_REF_RE = re.compile(r"^(h\d+)(?::(\d+)(?:-(\d+))?)?$")
+_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# Context lines a slice borrows from its parent on each side, mirroring git's
+# default ``-U3`` so a slice reads like any other hunk.
+_SLICE_CONTEXT = 3
+
+
+def _is_change(line: str) -> bool:
+    return line.startswith(("+", "-"))
+
+
+def _needs_coverage(line: str) -> bool:
+    """A changed line with content. A blank line added or removed between two
+    functions is nothing to review, and it is exactly what a model splitting a
+    hunk at function boundaries leaves out — so it must not fail coverage."""
+    return _is_change(line) and bool(line[1:].strip())
+
+
+def _on_old_side(line: str) -> bool:
+    return line.startswith((" ", "-"))
+
+
+def _on_new_side(line: str) -> bool:
+    return line.startswith((" ", "+"))
+
+
+def slice_hunk(hunk: Hunk, start: int, end: int) -> Hunk:
+    """Cut lines ``start``..``end`` (1-based ordinals into ``hunk.lines``,
+    inclusive) out of *hunk* as a valid hunk of its own.
+
+    The slice borrows up to ``_SLICE_CONTEXT`` *context* lines from the parent
+    on each side — never a neighbouring change, which would belong to another
+    chapter — and gets a recomputed ``@@`` header so diff2html numbers its lines
+    exactly as the full diff does. The id is the reference that names it
+    (``h3:6-23``).
+
+    Raises ``SagaError`` when the range is out of bounds, reversed, or contains
+    no changed line (a slice of pure context has nothing to review).
+    """
+    lines = hunk.lines
+    n = len(lines)
+    ref = f"{hunk.id}:{start}-{end}"
+    if not 1 <= start <= end <= n:
+        raise SagaError(f"{ref} is out of range: {hunk.id} has lines 1-{n}.")
+    if not any(_is_change(line) for line in lines[start - 1 : end]):
+        raise SagaError(f"{ref} contains no changed lines.")
+
+    lo, hi = start - 1, end  # half-open slice of ``lines``
+    for _ in range(_SLICE_CONTEXT):
+        if lo > 0 and lines[lo - 1].startswith(" "):
+            lo -= 1
+    for _ in range(_SLICE_CONTEXT):
+        if hi < n and lines[hi].startswith(" "):
+            hi += 1
+
+    m = _HUNK_HEADER_RE.match(hunk.body)
+    if m is None:
+        raise SagaError(f"{hunk.id} has a malformed hunk header.")
+    old_start, new_start = int(m.group(1)), int(m.group(2))
+    for line in lines[:lo]:
+        old_start += _on_old_side(line)
+        new_start += _on_new_side(line)
+    chunk = lines[lo:hi]
+    old_count = sum(_on_old_side(line) for line in chunk)
+    new_count = sum(_on_new_side(line) for line in chunk)
+    # git's convention for an empty side: the number names the line *before*
+    # the (absent) range, and ``0`` when the file side is empty.
+    if old_count == 0:
+        old_start = max(old_start - 1, 0)
+    if new_count == 0:
+        new_start = max(new_start - 1, 0)
+    header = f"@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+    return Hunk(
+        id=ref,
+        file_path=hunk.file_path,
+        preamble=hunk.preamble,
+        body="\n".join([header, *chunk]) + "\n",
+    )
+
+
+@dataclass(frozen=True)
+class HunkRef:
+    """A chapter's pointer at a hunk: ``h3`` for the whole hunk, ``h3:6-23`` for
+    lines 6..23 (1-based ordinals into ``Hunk.lines``, inclusive), ``h3:6`` for
+    the single line 6.
+
+    ``start``/``end`` are ``None`` for a whole-hunk reference. ``Chapter.hunks``
+    stores these as the strings the model emitted; ``parse`` is the one place
+    that grammar is read.
+    """
+
+    hunk_id: str
+    start: int | None = None
+    end: int | None = None
+
+    @classmethod
+    def parse(cls, ref: str) -> HunkRef:
+        m = _HUNK_REF_RE.match(ref)
+        if m is None:
+            raise SagaError(
+                f"Malformed hunk reference {ref!r}: use 'h3' for a whole hunk, "
+                "'h3:6-23' for a line range, or 'h3:6' for one line."
+            )
+        hunk_id, start, end = m.groups()
+        if start is None:
+            return cls(hunk_id)
+        return cls(hunk_id, int(start), int(end if end is not None else start))
+
+    def resolve(self, hunk: Hunk) -> Hunk:
+        """The hunk this reference selects: *hunk* itself, or the slice of it.
+
+        Raises ``SagaError`` on an invalid range (see ``slice_hunk``).
+        """
+        if self.start is None or self.end is None:
+            return hunk
+        return slice_hunk(hunk, self.start, self.end)
+
+
+# ---------------------------------------------------------------------------
 # Chapter / Saga model
 # ---------------------------------------------------------------------------
 
@@ -128,9 +267,10 @@ def reconstruct_diff(hunks: list[Hunk]) -> str:
 class Chapter:
     """One ordered chapter of a saga.
 
-    ``hunks`` lists the hunk ids this chapter covers. ``deviation`` is set (to the
-    agent's explanation) only when the implementation diverged from the stated
-    intent; ``qa`` carries an optional manual-QA recommendation (a short
+    ``hunks`` lists the hunk references this chapter covers — ``h3`` for a whole
+    hunk or ``h3:6-23`` for a line range of it (see ``HunkRef``). ``deviation``
+    is set (to the agent's explanation) only when the implementation diverged
+    from the stated intent; ``qa`` carries an optional manual-QA recommendation (a short
     sentence), set only when the chapter's changes are not well-covered by
     automated tests. Both are ``None`` when nothing is worth flagging.
     """
@@ -229,31 +369,70 @@ class Saga:
 # ---------------------------------------------------------------------------
 
 
-def validate_coverage(chapters: list[Chapter], hunks: list[Hunk]) -> None:
-    """Enforce the hard invariant: every hunk belongs to at least one chapter.
+def _ranges(ordinals: list[int]) -> list[tuple[int, int]]:
+    """Collapse sorted ordinals into inclusive ``(start, end)`` runs."""
+    runs: list[tuple[int, int]] = []
+    for n in ordinals:
+        if runs and runs[-1][1] == n - 1:
+            runs[-1] = (runs[-1][0], n)
+        else:
+            runs.append((n, n))
+    return runs
 
-    Raises ``SagaError`` if any chapter references an unknown hunk id or
-    if any hunk is left unassigned. Chapters overlapping (a hunk in two chapters)
-    is allowed — coverage, not partition, is the contract.
+
+def validate_coverage(chapters: list[Chapter], hunks: list[Hunk]) -> None:
+    """Enforce the hard invariant: every hunk is referenced by some chapter, and
+    every changed line with content belongs to at least one chapter.
+
+    Each chapter reference is parsed as a ``HunkRef`` and resolved against its
+    hunk, so a malformed reference, an unknown hunk id, or an invalid line range
+    raises ``SagaError`` before coverage is judged. Context lines and blank
+    changed lines never need covering (see ``_needs_coverage``). Gaps are
+    reported as references the model can paste back (``h2``, ``h3:24-41``).
+    Chapters overlapping (a line in two chapters) is allowed — coverage, not
+    partition, is the contract.
     """
     if not chapters:
         raise SagaError("Saga has no chapters.")
 
-    all_ids = {h.id for h in hunks}
-    referenced: set[str] = set()
+    by_id = {h.id: h for h in hunks}
+    covered: dict[str, set[int]] = {h.id: set() for h in hunks}
+    unknown: set[str] = set()
     for ch in chapters:
-        for hid in ch.hunks:
-            referenced.add(hid)
+        for raw in ch.hunks:
+            ref = HunkRef.parse(raw)
+            hunk = by_id.get(ref.hunk_id)
+            if hunk is None:
+                unknown.add(ref.hunk_id)
+                continue
+            ref.resolve(hunk)  # validates the range
+            start, end = (
+                (1, len(hunk.lines))
+                if ref.start is None or ref.end is None
+                else (ref.start, ref.end)
+            )
+            covered[hunk.id].update(range(start, end + 1))
 
-    unknown = referenced - all_ids
     if unknown:
         raise SagaError(
             f"Chapters reference unknown hunks: {', '.join(sorted(unknown))}."
         )
 
-    unassigned = all_ids - referenced
-    if unassigned:
+    gaps: list[str] = []
+    for hunk in hunks:
+        if not covered[hunk.id]:
+            gaps.append(hunk.id)
+            continue
+        missing = [
+            i
+            for i, line in enumerate(hunk.lines, 1)
+            if _needs_coverage(line) and i not in covered[hunk.id]
+        ]
+        gaps.extend(
+            f"{hunk.id}:{a}-{b}" if a != b else f"{hunk.id}:{a}"
+            for a, b in _ranges(missing)
+        )
+    if gaps:
         raise SagaError(
-            f"{len(unassigned)} hunk(s) not assigned to any chapter: "
-            f"{', '.join(sorted(unassigned))}."
+            f"Changed lines not assigned to any chapter: {', '.join(gaps)}."
         )
