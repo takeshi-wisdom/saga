@@ -8,14 +8,17 @@ import pytest
 
 import saga.diff as diff_mod
 from saga.diff import (
+    DiffResult,
+    _is_test_path,
     compute_diff,
     current_branch,
     default_base,
+    exclude_tests,
     pr_diff,
     repo_root_from,
     rev_parse,
 )
-from saga.model import SagaError
+from saga.model import SagaError, parse_hunks
 
 
 def test_compute_diff_captures_changes_commits_and_stat(git_repo: Path):
@@ -215,3 +218,171 @@ def test_pr_diff_raises_on_unexpected_view_output(monkeypatch):
     _fake_gh(monkeypatch, diff_out="diff --git a/x b/x\n", view_out="not json")
     with pytest.raises(SagaError, match="unexpected gh pr view output"):
         pr_diff("https://github.com/owner/repo/pull/5")
+
+
+# ---------------------------------------------------------------------------
+# Excluding test files
+# ---------------------------------------------------------------------------
+
+
+def _commit_on_feature(repo: Path, git_env: dict, files: dict, delete=(), mv=()):
+    """Add one commit to ``feature``: write *files*, ``git rm`` *delete*, and
+    ``git mv`` each ``(src, dst)`` in *mv*."""
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, env=git_env)
+
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    for name in delete:
+        git("rm", "-q", name)
+    for src, dst in mv:
+        git("mv", src, dst)
+    git("add", "-A")
+    git("commit", "-q", "-m", "more")
+
+
+def test_test_patterns_drop_test_files_and_keep_the_rest(git_repo: Path, git_env):
+    _commit_on_feature(
+        git_repo,
+        git_env,
+        {
+            "src/app.ts": "export const x = 1;\n",
+            "src/app.spec.ts": "test('x', () => {});\n",
+            "pkg/tests/test_api.py": "def test_api(): ...\n",
+            "pkg/tests/helpers.py": "def helper(): ...\n",
+            "web/__tests__/view.js": "it('renders');\n",
+        },
+    )
+    full = compute_diff(git_repo, "main", "feature")
+
+    result = exclude_tests(full)
+
+    # In diff order (git sorts by path); helpers.py matches no convention.
+    assert result.excluded == [
+        "pkg/tests/test_api.py",
+        "src/app.spec.ts",
+        "web/__tests__/view.js",
+    ]
+    kept = parse_hunks(result.diff_text)
+    assert [h.file_path for h in kept] == [
+        "foo.py",
+        "foo.py",
+        "new.txt",
+        "pkg/tests/helpers.py",
+        "src/app.ts",
+    ]
+    # The kept files come through byte-for-byte.
+    originals = {(h.file_path, h.body) for h in parse_hunks(full.diff_text)}
+    assert {(h.file_path, h.body) for h in kept} <= originals
+    assert result.commits == full.commits
+    # git's --stat text still names the excluded files, so it is dropped.
+    assert result.diffstat == ""
+
+
+def test_exclude_matches_renames_by_new_path_and_deletions_by_old(
+    git_repo: Path, git_env, monkeypatch
+):
+    # compute_diff runs git with the host environment; keep a host
+    # diff.renames setting from changing what counts as a rename.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    (git_repo / "util.py").write_text("def u(): ...\n")
+    (git_repo / "test_old.py").write_text("def test_x(): ...\n")
+    (git_repo / "gone_test.go").write_text("package gone\n")
+    _commit_on_feature(git_repo, git_env, {})
+    _commit_on_feature(
+        git_repo,
+        git_env,
+        {},
+        delete=["gone_test.go"],
+        mv=[("util.py", "test_util.py"), ("test_old.py", "old.py")],
+    )
+
+    result = exclude_tests(compute_diff(git_repo, "feature~1", "feature"))
+
+    # Renamed into a test name → excluded (a hunk-less block, judged by its new
+    # path); renamed out of one → kept. A deleted test file goes too.
+    assert result.excluded == ["gone_test.go", "test_util.py"]
+    assert "rename to old.py" in result.diff_text
+
+
+def test_exclude_catches_test_files_with_quoted_paths(
+    git_repo: Path, git_env, monkeypatch
+):
+    """Git C-quotes non-ASCII paths by default (``core.quotePath``); the quoting
+    must not hide a test file — new, deleted, or renamed (a hunk-less block)."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")  # default quotePath
+    (git_repo / "gòne_test.go").write_text("package gone\n")
+    (git_repo / "old_test.go").write_text("package old\n")
+    _commit_on_feature(git_repo, git_env, {})
+    _commit_on_feature(
+        git_repo,
+        git_env,
+        {"café/test_api.py": "def test_api(): ...\n", "café/api.py": "x = 1\n"},
+        delete=["gòne_test.go"],
+        mv=[("old_test.go", "nëw_test.go")],
+    )
+    full = compute_diff(git_repo, "feature~1", "feature")
+    assert '"b/caf\\303\\251/test_api.py"' in full.diff_text  # really quoted
+
+    result = exclude_tests(full)
+
+    assert sorted(result.excluded) == [
+        "café/test_api.py",
+        "gòne_test.go",
+        "nëw_test.go",
+    ]
+    assert [h.file_path for h in parse_hunks(result.diff_text)] == ["café/api.py"]
+
+
+def test_exclude_without_a_test_file_returns_the_diff_untouched(git_repo: Path):
+    full = compute_diff(git_repo, "main", "feature")
+    assert exclude_tests(full) is full
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/test_model.py",
+        "saga/model_test.py",
+        "tests/conftest.py",
+        "src/app.spec.ts",
+        "src/app.test.tsx",
+        "src/lib.test.mjs",
+        # A test directory takes everything under it, at any depth.
+        "web/__tests__/deep/view.js",
+        "src/__mocks__/fs.js",
+        "src/__snapshots__/view.test.js.snap",
+        "pkg/server_test.go",
+        "spec/models/user_spec.rb",
+        "src/test/java/com/x/UserServiceTest.java",
+        "Tests/AppTests.swift",
+        "test/app_test.exs",
+    ],
+)
+def test_test_paths_cover_common_conventions(path):
+    assert _is_test_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "saga/model.py",
+        "src/app.ts",
+        "docs/openapi.spec.yaml",
+        "tests/helpers.py",
+        "django/test/client.py",
+        "scripts/test.sh",
+        "src/testing.py",
+        "latest_tests.py",
+        # Case-sensitive, like git on Linux.
+        "Test_model.py",
+    ],
+)
+def test_test_paths_leave_ordinary_code_alone(path):
+    assert not _is_test_path(path)
+
+
+def test_diff_result_defaults_to_nothing_excluded():
+    assert DiffResult(diff_text="", commits=[], diffstat="").excluded == []

@@ -55,6 +55,34 @@ All flags are documented in `saga --help`, the following flags apply to local an
 | `--open` / `--no-open`   | on                          | Open the result in a browser (the served URL when serving, else the `file://` page)                                                                                  |
 | `--serve` / `--no-serve` | on                          | On an interactive terminal, serve the saga after generating so comments save into the file (see [Reviewing]({% link reviewing.md %})); `--no-serve` writes and exits |
 
+## Test files
+
+A saga always leaves test files out, so its chapters walk through the code under
+test rather than the tests themselves. There is no flag to keep them.
+
+Test files disappear from the saga entirely: no chapter covers them, and the
+header's file and line counts leave them out. The header notes how many were
+excluded (hover to list them), and the model is told their names, so it can still
+see that, say, a module has tests.
+
+A file is a test file when its name — or the name of a directory it sits in —
+matches one of these patterns. Matching is case-sensitive, and a renamed file is
+judged by its new name.
+
+| Ecosystem             | Patterns                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------ |
+| Python                | `test_*.py`, `*_test.py`, `conftest.py`                                                    |
+| JavaScript/TypeScript | `*.test.*` and `*.spec.*` for `js jsx mjs cjs ts tsx mts cts`; `__tests__`, `__mocks__`, `__snapshots__` |
+| Go                    | `*_test.go`                                                                                |
+| Ruby                  | `*_spec.rb`, `*_test.rb`                                                                   |
+| JVM, .NET, PHP, Swift | `*Test.java`, `*Tests.java`, `*Test.kt`, `*Tests.kt`, `*Test.cs`, `*Tests.cs`, `*Test.php`, `*Tests.swift` |
+| Elixir, Dart          | `*_test.exs`, `*_test.dart`                                                                |
+
+Plain `tests/` and `test/` directories are not on the list, because some projects
+keep real code under them (Django's `django/test/`, for example). A helper or
+fixture there that matches no pattern stays in the saga, in the chapter of the
+code it supports.
+
 ## As a Claude Code skill
 
 The `skills/` directory contains a Claude Code skill. To install it:

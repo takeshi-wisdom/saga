@@ -738,7 +738,7 @@
     saveBuffer();
     initTheme();
     renderHead();
-    renderVerdict(data.verdict, data.stats);
+    renderVerdict(data.verdict, data.stats, data.excluded);
     renderTOC();
     detectMode();
   }
@@ -776,22 +776,29 @@
 
   // --- verdict line --------------------------------------------------
 
-  function renderVerdict(v, stats) {
+  function renderVerdict(v, stats, excluded) {
     if (!v) return;
     // Scope segments read neutral; attention flags echo the amber rail so a
     // reviewer can spot what needs a look. All text is generated (no user
-    // content), so building innerHTML here is injection-safe.
+    // content), so building innerHTML here is injection-safe — the excluded
+    // paths are the one exception, so they go in via the DOM below instead.
     const seg = [{ t: v.chapters + (v.chapters === 1 ? ' chapter' : ' chapters') }];
     if (stats && stats.files) seg.push({ t: stats.files + (stats.files === 1 ? ' file' : ' files') });
     if (stats && (stats.added || stats.removed)) {
       seg.push({ html: '<span class="saga-add">+' + (stats.added || 0) + '</span> ' +
                        '<span class="saga-del">−' + (stats.removed || 0) + '</span>' });
     }
+    // Test files are always left out: the counts above don't
+    // include them, so say so, and name them on hover.
+    const nx = (excluded || []).length;
+    if (nx) seg.push({ html: '<span class="saga-excluded">' + nx + (nx === 1 ? ' test file' : ' test files') + ' excluded</span>' });
     if (v.deviations > 0) seg.push({ t: v.deviations + (v.deviations === 1 ? ' differs from plan' : ' differ from plan'), flag: true });
     if (v.low_confidence > 0) seg.push({ t: v.low_confidence + (v.low_confidence === 1 ? ' needs a closer look' : ' need a closer look'), flag: true });
     $('saga-verdict').innerHTML = seg
       .map((s) => (s.html ? s.html : s.flag ? '<span class="saga-flag">' + s.t + '</span>' : s.t))
       .join(' · ');
+    const ex = $('saga-verdict').querySelector('.saga-excluded');
+    if (ex) ex.title = 'Left out of this saga:\n' + excluded.join('\n');
     // Two-tier status rail: amber when anything is flagged, else green.
     const rail = $('saga-rail');
     if (rail) {

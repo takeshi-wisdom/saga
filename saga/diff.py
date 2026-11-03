@@ -9,19 +9,26 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 
-from .model import SagaError
+from .model import SagaError, split_files
 
 
 @dataclass
 class DiffResult:
-    """The computed diff of a ref against a base: text, commit list, diffstat."""
+    """The computed diff of a ref against a base: text, commit list, diffstat.
+
+    ``excluded`` lists the test files ``exclude_tests`` dropped from
+    ``diff_text`` — still part of the change, just left out of the saga — so
+    generation can tell the model they exist and the page can say so.
+    """
 
     diff_text: str
     commits: list[str]
     diffstat: str
+    excluded: list[str] = field(default_factory=list)
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -56,6 +63,78 @@ def compute_diff(repo_root: Path, base: str, ref: str) -> DiffResult:
         diff_text=diff_result.stdout,
         commits=commits,
         diffstat=diffstat,
+    )
+
+
+# Common test-file conventions. Each pattern is a glob matched against every
+# segment of a path, so a file name matches at any depth and a directory name
+# (the ``__*__`` Jest/syrupy entries) takes everything under it. Plain
+# ``tests/``/``test/`` directories are deliberately absent: some projects ship
+# real code there (e.g. ``django/test/``), so a helper or fixture under one stays
+# in the saga, folded into the chapter of the code it supports.
+_JS_EXTS = ("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts")
+_TEST_PATTERNS: tuple[str, ...] = (
+    # Python (pytest, unittest)
+    "test_*.py",
+    "*_test.py",
+    "conftest.py",
+    # JavaScript / TypeScript (Jest, Vitest, Mocha, Jasmine, Playwright)
+    *(f"*.{kind}.{ext}" for kind in ("test", "spec") for ext in _JS_EXTS),
+    "__tests__",
+    "__mocks__",
+    "__snapshots__",
+    # Go
+    "*_test.go",
+    # Ruby (RSpec, Minitest)
+    "*_spec.rb",
+    "*_test.rb",
+    # JVM (JUnit), .NET, PHP (PHPUnit), Swift (XCTest)
+    "*Test.java",
+    "*Tests.java",
+    "*Test.kt",
+    "*Tests.kt",
+    "*Test.cs",
+    "*Tests.cs",
+    "*Test.php",
+    "*Tests.swift",
+    # Elixir, Dart
+    "*_test.exs",
+    "*_test.dart",
+)
+
+
+def _is_test_path(path: str) -> bool:
+    """Whether some segment of *path* matches a test pattern (case-sensitive)."""
+    return any(
+        fnmatchcase(part, pattern)
+        for part in path.split("/")
+        for pattern in _TEST_PATTERNS
+    )
+
+
+def exclude_tests(diff: DiffResult) -> DiffResult:
+    """*diff* without its test files, which a saga always leaves out.
+
+    Whole files go — every hunk, plus renames and mode-only changes — and their
+    paths are recorded in ``excluded``. A file is judged by the path the page
+    shows (the new side; the old one for a deletion). Git's ``diffstat`` text
+    can't be filtered reliably (it abbreviates long paths), so it is dropped
+    once anything is excluded, as ``pr_diff`` leaves it empty.
+    """
+    kept: list[str] = []
+    excluded: list[str] = []
+    for path, block in split_files(diff.diff_text):
+        if _is_test_path(path):
+            excluded.append(path)
+        else:
+            kept.append(block)
+    if not excluded:
+        return diff
+    return DiffResult(
+        diff_text="".join(kept),
+        commits=diff.commits,
+        diffstat="",
+        excluded=excluded,
     )
 
 

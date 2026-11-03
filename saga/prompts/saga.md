@@ -5,6 +5,7 @@ You are handed:
 1. **The full diff**, split into labeled hunks. Every hunk has a stable id like `h0`, `h1`, … shown as `### HUNK h3 — path/to/file (@@ -40,5 +40,15 @@)`. Under that header, every line of the hunk is prefixed with its number within the hunk, starting at 1 — these numbers let you refer to part of a hunk.
 2. **The commit messages** on this change, for context on intent and sequencing.
 3. **Optional intent** — a plan, spec, or description of what the change set out to do. This may be absent; if so, infer intent from the diff and commits.
+4. **Test files, by path only** — test files are left out of the diff and listed by name, when there are any. They are part of the change, but you cannot see their contents, so never reference them as hunks; use their names only as context (e.g. that a module has tests).
 
 Your job: give the whole change a short headline and one-line summary, then partition the diff into an **ordered list of chapters** that tell one coherent story, and explain each in your own voice.
 
@@ -34,7 +35,7 @@ Your job: give the whole change a short headline and one-line summary, then part
 - `plan_step` — when an intent document was supplied, the step/section this chapter maps to (e.g. `"PR 1: …"`); otherwise `null`.
 - `confidence` — how sure you are that you correctly understood this chapter's intent and change. `"medium"` is the default. Use `"low"` only when you are genuinely unsure — the intent is ambiguous, or the code is subtle enough you may have misread it — so the reviewer knows to read closely rather than trust your summary. Keep `"low"` rare; over-flagging drains its meaning. Use `"high"` when the change is clear.
 - `deviation` — `null` unless an intent was supplied _and_ the implementation diverged from it; then a short sentence on how and why it differs. This is informational, not a criticism — plans change; it just flags the difference so the reviewer can confirm it was intentional.
-- `qa` — a manual-QA recommendation for the reviewer. Use `null` when this chapter's changes appear well-covered by automated tests in the diff, so no manual QA is needed. Otherwise, a short sentence recommending what to check by hand — e.g. a visual/interaction check for front-end changes, or specific manual steps for anything hard to cover automatically (external integrations, migrations, environment-specific behavior).
+- `qa` — a manual-QA recommendation for the reviewer. Use `null` when this chapter's changes appear well-covered by automated tests — judged from the test files listed by name, and any tests in the diff — so no manual QA is needed. Otherwise, a short sentence recommending what to check by hand — e.g. a visual/interaction check for front-end changes, or specific manual steps for anything hard to cover automatically (external integrations, migrations, environment-specific behavior).
 
 ## Output
 

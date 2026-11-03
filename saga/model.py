@@ -71,19 +71,66 @@ class Hunk:
         return lines[1:]
 
 
+# The new side of a ``diff --git`` header, quoted or not: the last ``b/…`` or
+# ``"b/…"`` token on the line.
+_DIFF_GIT_NEW_SIDE_RE = re.compile(r'^diff --git "?a/.* ("?b/.*)$', re.MULTILINE)
+
+
+def _unquote_path(token: str) -> str:
+    """A path token from a diff header with git's C-style quoting undone.
+
+    Git wraps a path holding special characters — ``"``, ``\\``, control
+    characters, and (by default, ``core.quotePath``) any non-ASCII byte — in
+    double quotes, writing those characters as C escapes and octal bytes:
+    ``"b/caf\\303\\251.py"`` is ``b/café.py``. An unquoted token is returned as is.
+    """
+    if len(token) < 2 or token[0] != '"' or token[-1] != '"':
+        return token
+    # unicode_escape reads octal escapes as Latin-1 code points, one per byte;
+    # round-trip through Latin-1 to get those bytes back and decode them as UTF-8.
+    raw = token[1:-1].encode("utf-8").decode("unicode_escape")
+    return raw.encode("latin-1").decode("utf-8", errors="replace")
+
+
+def _strip_new_side(token: str) -> str:
+    path = _unquote_path(token.strip())
+    return path[2:] if path.startswith("b/") else path
+
+
 def _file_path_from_preamble(preamble: str) -> str:
     """The new-side path diff2html shows in its file header (``+++ b/<path>``).
 
-    Falls back to the ``diff --git b/<path>`` side for pure renames/deletes with
-    no ``+++`` line.
+    Falls back to the ``diff --git`` header's ``b/<path>`` side for deletions
+    (``+++ /dev/null``) and changes with no ``+++`` line (pure renames,
+    mode-only, binary). Either way a quoted path is decoded (see
+    ``_unquote_path``).
     """
     for line in preamble.splitlines():
         if line.startswith("+++ "):
             target = line[4:].strip()
             if target and target != "/dev/null":
-                return target[2:] if target.startswith("b/") else target
-    m = re.search(r"^diff --git a/.* b/(.*)$", preamble, re.MULTILINE)
-    return m.group(1).strip() if m else ""
+                return _strip_new_side(target)
+    m = _DIFF_GIT_NEW_SIDE_RE.search(preamble)
+    return _strip_new_side(m.group(1)) if m else ""
+
+
+def split_files(diff_text: str) -> list[tuple[str, str]]:
+    """Split a unified diff into one ``(path, block)`` per file, in diff order.
+
+    Each block runs from its ``diff --git`` line up to the next one, so joining
+    any subset of blocks is again a valid unified diff. *path* is the new-side
+    path diff2html shows (see ``_file_path_from_preamble``), read from the
+    block's header only — never from its hunk lines.
+    """
+    starts = [m.start() for m in _DIFF_GIT_RE.finditer(diff_text)]
+    files: list[tuple[str, str]] = []
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(diff_text)
+        block = diff_text[start:end]
+        at_idx = block.find("\n@@")
+        header = block if at_idx == -1 else block[: at_idx + 1]
+        files.append((_file_path_from_preamble(header), block))
+    return files
 
 
 def parse_hunks(diff_text: str) -> list[Hunk]:
@@ -93,16 +140,12 @@ def parse_hunks(diff_text: str) -> list[Hunk]:
     hunks — there is nothing line-addressable to review.
     """
     hunks: list[Hunk] = []
-    starts = [m.start() for m in _DIFF_GIT_RE.finditer(diff_text)]
-    for i, start in enumerate(starts):
-        end = starts[i + 1] if i + 1 < len(starts) else len(diff_text)
-        block = diff_text[start:end]
+    for file_path, block in split_files(diff_text):
         at_idx = block.find("\n@@")
         if at_idx == -1:
             continue  # no hunks in this file block
         preamble = block[: at_idx + 1]  # keep the trailing newline
         rest = block[at_idx + 1 :]
-        file_path = _file_path_from_preamble(preamble)
         # Each hunk runs from an "@@" line to the next "@@" (or end of block).
         for m in re.finditer(r"(?m)^@@ ", rest):
             h_start = m.start()

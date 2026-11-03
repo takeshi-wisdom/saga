@@ -11,6 +11,7 @@ from saga.model import (
     parse_hunks,
     reconstruct_diff,
     slice_hunk,
+    split_files,
     validate_coverage,
 )
 
@@ -101,6 +102,95 @@ def test_hunkless_file_block_does_not_truncate_later_files():
     # neither hunk.
     assert hunks[0].body == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"
     assert hunks[1].body == "@@ -1,2 +1,3 @@\n p\n+q\n r\n"
+
+
+def test_split_files_pairs_each_block_with_its_displayed_path():
+    """One block per ``diff --git`` header — hunk-less ones included — and the
+    blocks rejoin into the original diff, so any subset is a valid diff."""
+    rename = (
+        "diff --git a/old.py b/renamed.py\n"
+        "similarity index 100%\n"
+        "rename from old.py\n"
+        "rename to renamed.py\n"
+    )
+    deletion = (
+        "diff --git a/gone_test.go b/gone_test.go\n"
+        "deleted file mode 100644\n"
+        "index 1111111..0000000\n"
+        "--- a/gone_test.go\n"
+        "+++ /dev/null\n"
+        "@@ -1 +0,0 @@\n"
+        "-package gone\n"
+    )
+    diff = TWO_FILE_DIFF + rename + deletion
+    files = split_files(diff)
+    # A rename is named by its new side; a deletion (``+++ /dev/null``) by the
+    # path in its ``diff --git`` line.
+    assert [path for path, _ in files] == [
+        "foo.py",
+        "new.txt",
+        "renamed.py",
+        "gone_test.go",
+    ]
+    assert files[2][1] == rename
+    assert files[3][1] == deletion
+    assert "".join(block for _, block in files) == diff
+
+
+# Headers exactly as git (default core.quotePath) writes them for paths with
+# non-ASCII bytes, quotes, backslashes, and tabs — including the trailing tab git
+# appends to a ``+++`` path that contains a space.
+QUOTED_PATHS_DIFF = "".join(
+    line + "\n"
+    for line in [
+        r'diff --git "a/caf\303\251/test_api.py" "b/caf\303\251/test_api.py"',
+        "new file mode 100644",
+        "--- /dev/null",
+        r'+++ "b/caf\303\251/test_api.py"',
+        "@@ -0,0 +1 @@",
+        "+a",
+        r'diff --git "a/g\303\262ne_test.go" "b/g\303\262ne_test.go"',
+        "deleted file mode 100644",
+        r'--- "a/g\303\262ne_test.go"',
+        "+++ /dev/null",
+        "@@ -1 +0,0 @@",
+        "-x",
+        r'diff --git a/old_test.go "b/n\303\253w_test.go"',
+        "similarity index 100%",
+        "rename from old_test.go",
+        r'rename to "n\303\253w_test.go"',
+        r'diff --git "a/say \"hi\"\\x_test.go" "b/say \"hi\"\\x_test.go"',
+        "new file mode 100644",
+        "--- /dev/null",
+        r'+++ "b/say \"hi\"\\x_test.go"' + "\t",
+        "@@ -0,0 +1 @@",
+        "+a",
+        r'diff --git "a/tab\there_test.go" "b/tab\there_test.go"',
+        "new file mode 100644",
+        "--- /dev/null",
+        r'+++ "b/tab\there_test.go"',
+        "@@ -0,0 +1 @@",
+        "+b",
+    ]
+)
+
+
+def test_split_files_decodes_git_quoted_paths():
+    """Quoted paths come back as the real file names — from the ``+++`` line,
+    and from the ``diff --git`` header for a deletion and a hunk-less rename."""
+    assert [path for path, _ in split_files(QUOTED_PATHS_DIFF)] == [
+        "café/test_api.py",
+        "gòne_test.go",
+        "nëw_test.go",
+        'say "hi"\\x_test.go',
+        "tab\there_test.go",
+    ]
+    # The same decoded path labels each hunk in the prompt.
+    assert parse_hunks(QUOTED_PATHS_DIFF)[0].file_path == "café/test_api.py"
+
+
+def test_split_files_of_empty_diff_is_empty():
+    assert split_files("") == []
 
 
 def test_hunks_within_one_file_do_not_bleed_into_each_other():

@@ -106,6 +106,23 @@ def test_build_message_omits_intent_block_when_absent():
     msg = _build_message(diff, hunks, intent=None)
     assert "# Intent" not in msg
     assert "(no commit messages)" in msg
+    assert "# Test files" not in msg
+
+
+def test_build_message_names_excluded_files_before_the_diff():
+    """Excluded files are listed by name, so the model knows tests exist even
+    though it can't see them (and doesn't recommend manual QA for want of them)."""
+    from saga.diff import DiffResult
+
+    diff = DiffResult(
+        diff_text=TWO_FILE_DIFF,
+        commits=[],
+        diffstat="",
+        excluded=["tests/test_foo.py", "src/foo.spec.ts"],
+    )
+    msg = _build_message(diff, parse_hunks(TWO_FILE_DIFF), intent=None)
+    block = msg[msg.index("# Test files") : msg.index("# Full diff")]
+    assert "- tests/test_foo.py\n- src/foo.spec.ts\n" in block
 
 
 def test_to_chapter_maps_schema_to_dataclass():
@@ -188,6 +205,22 @@ def test_generate_empty_diff_raises_before_any_network(empty_diff_repo: Path):
             base="main",
             head="feature",
             commit_sha=sha,
+            model="anthropic/claude-opus-4-8",
+        )
+
+
+def test_generate_says_when_only_test_files_changed():
+    from saga.diff import DiffResult
+
+    diff = DiffResult(
+        diff_text="", commits=[], diffstat="", excluded=["test_a.py", "b.spec.ts"]
+    )
+    with pytest.raises(SagaError, match="left after excluding 2 test files"):
+        generate(
+            diff,
+            base="main",
+            head="feature",
+            commit_sha="abc",
             model="anthropic/claude-opus-4-8",
         )
 

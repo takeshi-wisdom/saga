@@ -35,6 +35,7 @@ from .diff import (
     compute_diff,
     current_branch,
     default_base,
+    exclude_tests,
     pr_diff,
     repo_root_from,
     rev_parse,
@@ -252,6 +253,16 @@ def main(
                 "root": str(repo_root),
                 "scheme": _editor_scheme(),
             }
+
+        # A saga always leaves test files out, whichever source the diff came
+        # from — before generate and render, so both see the same hunks.
+        diff = exclude_tests(diff)
+        if diff.excluded:
+            n = len(diff.excluded)
+            typer.echo(
+                f"Excluding {n} test file{'' if n == 1 else 's'} from the saga.",
+                err=True,
+            )
 
         typer.echo(f"Generating saga for {resolved_base}...{resolved_head} …", err=True)
 

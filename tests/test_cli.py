@@ -262,6 +262,93 @@ def test_main_pr_url_uses_pr_metadata(tmp_path, stub_pipeline, monkeypatch):
     }
 
 
+def _add_test_file(repo: Path) -> None:
+    """Commit a pytest file onto the fixture's ``feature`` branch."""
+    import subprocess
+
+    (repo / "test_foo.py").write_text("def test_foo(): ...\n")
+    env = {
+        "GIT_AUTHOR_NAME": "T",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "T",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+        "PATH": __import__("os").environ["PATH"],
+    }
+    for args in (["add", "-A"], ["commit", "-q", "-m", "tests"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, env=env)
+
+
+def _local_args(git_repo: Path, tmp_path: Path) -> list[str]:
+    return [
+        "--repo",
+        str(git_repo),
+        "--base",
+        "main",
+        "--head",
+        "feature",
+        "-o",
+        str(tmp_path / "o.html"),
+        "--no-open",
+    ]
+
+
+def test_main_excludes_test_files(git_repo: Path, tmp_path, stub_pipeline):
+    """Test files are filtered out of the diff that generate and render both
+    see, and stderr says how many went."""
+    _add_test_file(git_repo)
+    result = runner.invoke(app, _local_args(git_repo, tmp_path))
+    assert result.exit_code == 0, result.output
+    diff = stub_pipeline["generate"]["diff"]
+    assert diff.excluded == ["test_foo.py"]
+    assert "test_foo.py" not in diff.diff_text
+    assert "b/foo.py" in diff.diff_text
+    assert stub_pipeline["render"]["diff"] is diff
+    assert "Excluding 1 test file from the saga." in result.stderr
+
+
+def test_main_without_test_files_prints_nothing(
+    git_repo: Path, tmp_path, stub_pipeline
+):
+    """The fixture's foo.py/new.txt are not test files: the diff passes through
+    untouched and no exclusion line is printed."""
+    result = runner.invoke(app, _local_args(git_repo, tmp_path))
+    assert result.exit_code == 0, result.output
+    assert stub_pipeline["generate"]["diff"].excluded == []
+    assert "Excluding" not in result.stderr
+
+
+def test_main_excludes_tests_from_pr_diffs_too(tmp_path, stub_pipeline, monkeypatch):
+    from saga.diff import DiffResult, PRDiff
+
+    pr_text = (
+        "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+        "@@ -1 +1 @@\n-a\n+b\n"
+        "diff --git a/app.spec.ts b/app.spec.ts\n--- a/app.spec.ts\n"
+        "+++ b/app.spec.ts\n@@ -1 +1 @@\n-a\n+b\n"
+    )
+    pr = PRDiff(
+        diff=DiffResult(diff_text=pr_text, commits=[], diffstat=""),
+        base="main",
+        head="h",
+        head_sha="f" * 40,
+        url="https://github.com/o/r/pull/9",
+    )
+    monkeypatch.setattr(cli, "pr_diff", lambda target: pr)
+    result = runner.invoke(
+        app,
+        [
+            "https://github.com/o/r/pull/9",
+            "-o",
+            str(tmp_path / "o.html"),
+            "--no-open",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    diff = stub_pipeline["generate"]["diff"]
+    assert diff.excluded == ["app.spec.ts"]
+    assert diff.diff_text == pr_text[: pr_text.index("diff --git a/app.spec.ts")]
+
+
 def test_main_pr_error_maps_to_exit_1(tmp_path, monkeypatch):
     def boom(target):
         raise SagaError("gh CLI not found")

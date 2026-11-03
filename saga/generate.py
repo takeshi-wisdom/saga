@@ -153,11 +153,21 @@ def labeled_diff(hunks: list[Hunk]) -> str:
 
 
 def _build_message(diff: DiffResult, hunks: list[Hunk], intent: str | None) -> str:
-    """Assemble the user message: intent (optional), commits, and labeled diff."""
+    """Assemble the user message: intent (optional), commits, the files left out
+    of the diff (if any), and the labeled diff."""
     commits = "\n".join(diff.commits) or "(no commit messages)"
     intent_block = (
         ["# Intent (what this change set out to do)", intent.strip(), ""]
         if intent and intent.strip()
+        else []
+    )
+    excluded_block = (
+        [
+            "# Test files (changed, but left out of the diff below)",
+            *(f"- {path}" for path in diff.excluded),
+            "",
+        ]
+        if diff.excluded
         else []
     )
     return "\n".join(
@@ -166,6 +176,7 @@ def _build_message(diff: DiffResult, hunks: list[Hunk], intent: str | None) -> s
             "# Commits",
             commits,
             "",
+            *excluded_block,
             "# Full diff (every hunk must be assigned to a chapter)",
             labeled_diff(hunks),
         ]
@@ -370,6 +381,11 @@ def generate(
     """
     hunks = parse_hunks(diff.diff_text)
     if not hunks:
+        if diff.excluded:
+            raise SagaError(
+                f"No reviewable hunks left after excluding {len(diff.excluded)} "
+                "test files from this change set."
+            )
         raise SagaError("No reviewable hunks in this change set.")
 
     provider = model.split("/", 1)[0]

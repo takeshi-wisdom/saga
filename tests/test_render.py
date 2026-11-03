@@ -94,6 +94,18 @@ def test_build_payload_carries_file_links(git_repo: Path):
     assert payload["file_links"] == fl
 
 
+def test_build_payload_carries_excluded_paths(git_repo: Path):
+    """The page says which test files were left out of the saga."""
+    from dataclasses import replace
+
+    full = _feature_diff(git_repo)
+    assert render_mod.build_payload(_saga_for(), full)["excluded"] == []
+
+    with_tests = replace(full, excluded=["test_foo.py"])
+    payload = render_mod.build_payload(_saga_for(), with_tests)
+    assert payload["excluded"] == ["test_foo.py"]
+
+
 def test_build_payload_skips_unknown_hunk_ids(git_repo: Path):
     """A chapter referencing a hunk id absent from the live diff must not crash;
     the unknown id is simply dropped from the reconstructed diff."""

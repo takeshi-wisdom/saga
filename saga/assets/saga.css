@@ -45,6 +45,8 @@
 /* diff add/remove hues, matching the diff body's green/red */
 .saga-verdict .saga-add { color: var(--ok); }
 .saga-verdict .saga-del { color: var(--danger); }
+/* hover lists the files */
+.saga-verdict .saga-excluded { cursor: help; text-decoration: underline dotted; }
 
 .saga-meta {
   color: var(--text-faint);
