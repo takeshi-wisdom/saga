@@ -125,8 +125,11 @@ def build_payload(saga: Saga, diff: DiffResult, file_links: dict | None = None) 
         "generated_at": saga.generated_at,
         "verdict": saga.verdict(),
         "stats": _diffstat(diff.diff_text),
-        # Test files left out of the saga (and of ``stats``) by ``exclude_tests``.
-        "excluded": diff.excluded,
+        # Files left out of the saga (and of ``stats``) by ``exclude_files``.
+        "excluded": {
+            "tests": diff.excluded_tests,
+            "generated": diff.excluded_generated,
+        },
         "file_links": file_links,
         "chapters": chapters,
     }

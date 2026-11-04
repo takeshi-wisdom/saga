@@ -788,17 +788,24 @@
       seg.push({ html: '<span class="saga-add">+' + (stats.added || 0) + '</span> ' +
                        '<span class="saga-del">−' + (stats.removed || 0) + '</span>' });
     }
-    // Test files are always left out: the counts above don't
+    // Test and generated files are always left out: the counts above don't
     // include them, so say so, and name them on hover.
-    const nx = (excluded || []).length;
-    if (nx) seg.push({ html: '<span class="saga-excluded">' + nx + (nx === 1 ? ' test file' : ' test files') + ' excluded</span>' });
+    const left = [['test', (excluded || {}).tests || []],
+                  ['generated', (excluded || {}).generated || []]].filter((k) => k[1].length);
+    if (left.length) {
+      seg.push({ html: '<span class="saga-excluded">' +
+        left.map((k) => k[1].length + ' ' + k[0] + (k[1].length === 1 ? ' file' : ' files')).join(' and ') +
+        ' excluded</span>' });
+    }
     if (v.deviations > 0) seg.push({ t: v.deviations + (v.deviations === 1 ? ' differs from plan' : ' differ from plan'), flag: true });
     if (v.low_confidence > 0) seg.push({ t: v.low_confidence + (v.low_confidence === 1 ? ' needs a closer look' : ' need a closer look'), flag: true });
     $('saga-verdict').innerHTML = seg
       .map((s) => (s.html ? s.html : s.flag ? '<span class="saga-flag">' + s.t + '</span>' : s.t))
       .join(' · ');
     const ex = $('saga-verdict').querySelector('.saga-excluded');
-    if (ex) ex.title = 'Left out of this saga:\n' + excluded.join('\n');
+    if (ex) {
+      ex.title = left.map((k) => 'Left out (' + k[0] + '):\n' + k[1].join('\n')).join('\n\n');
+    }
     // Two-tier status rail: amber when anything is flagged, else green.
     const rail = $('saga-rail');
     if (rail) {

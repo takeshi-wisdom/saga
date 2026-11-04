@@ -55,15 +55,51 @@ All flags are documented in `saga --help`, the following flags apply to local an
 | `--open` / `--no-open`   | on                          | Open the result in a browser (the served URL when serving, else the `file://` page)                                                                                  |
 | `--serve` / `--no-serve` | on                          | On an interactive terminal, serve the saga after generating so comments save into the file (see [Reviewing]({% link reviewing.md %})); `--no-serve` writes and exits |
 
-## Test files
+## Test and generated files
 
-A saga always leaves test files out, so its chapters walk through the code under
-test rather than the tests themselves. There is no flag to keep them.
+A saga always leaves test files and generated files out, so its chapters walk
+through the code a person wrote rather than the tests and the machine output.
+There is no flag to keep them.
 
-Test files disappear from the saga entirely: no chapter covers them, and the
-header's file and line counts leave them out. The header notes how many were
-excluded (hover to list them), and the model is told their names, so it can still
-see that, say, a module has tests.
+Excluded files disappear from the saga entirely: no chapter covers them, and the
+header's file and line counts leave them out. The header notes how many of each
+were excluded (hover to list them), and the model is told their names, so it can
+still see that, say, a module has tests or a lockfile was regenerated.
+
+### Generated files
+
+A file is generated when GitHub would collapse it in a pull request's diff. GitHub
+decides with [Linguist](https://github.com/github-linguist/linguist), and saga
+applies the same rules, judged at the head commit:
+
+1. A `linguist-generated` attribute in the repo's `.gitattributes` decides
+   outright. Mark a file generated with `linguist-generated`, or keep one that
+   Linguist would otherwise treat as generated with `-linguist-generated`:
+
+   ```gitattributes
+   api/openapi/** linguist-generated
+   package-lock.json -linguist-generated
+   ```
+
+   Only the repo's own `.gitattributes` files count, as on GitHub — not a global
+   attributes file or `.git/info/attributes`.
+
+2. Otherwise, Linguist's built-in rules decide. Some look at the path alone:
+   lockfiles such as `uv.lock`, `poetry.lock`, `package-lock.json`,
+   `pnpm-lock.yaml`, `Cargo.lock` and `composer.lock`, plus `node_modules/`,
+   `__generated__/`, `*.designer.cs` and the Gradle and Maven wrappers. The rest
+   read the file: Go's `// Code generated … DO NOT EDIT.` header, protobuf,
+   Thrift and gRPC output, minified JavaScript and CSS, source maps, and more.
+   Some familiar files are not on Linguist's list — `yarn.lock`, `Gemfile.lock`
+   and `go.sum` among them — so saga keeps them. A deleted file has no contents
+   at the head commit, so only `.gitattributes` and the path rules apply to it.
+
+Saga's copy of the built-in rules is a port of Linguist's
+[`generated.rb`](https://github.com/github-linguist/linguist/blob/767853446a7763ee1d1f04c8bdc4d2f92d834037/lib/linguist/generated.rb).
+For a GitHub PR URL, the files these rules read are fetched through the GitHub
+API, so there is still no checkout.
+
+### Test files
 
 A file is a test file when its name — or the name of a directory it sits in —
 matches one of these patterns. Matching is case-sensitive, and a renamed file is

@@ -5,7 +5,7 @@ You are handed:
 1. **The full diff**, split into labeled hunks. Every hunk has a stable id like `h0`, `h1`, … shown as `### HUNK h3 — path/to/file (@@ -40,5 +40,15 @@)`. Under that header, every line of the hunk is prefixed with its number within the hunk, starting at 1 — these numbers let you refer to part of a hunk.
 2. **The commit messages** on this change, for context on intent and sequencing.
 3. **Optional intent** — a plan, spec, or description of what the change set out to do. This may be absent; if so, infer intent from the diff and commits.
-4. **Test files, by path only** — test files are left out of the diff and listed by name, when there are any. They are part of the change, but you cannot see their contents, so never reference them as hunks; use their names only as context (e.g. that a module has tests).
+4. **Test and generated files, by path only** — test files and generated files (lockfiles, generated code, minified bundles) are left out of the diff and listed by name under their own headings, when there are any. They are part of the change, but you cannot see their contents, so never reference them as hunks; use their names only as context (e.g. that a module has tests, or that a lockfile was regenerated).
 
 Your job: give the whole change a short headline and one-line summary, then partition the diff into an **ordered list of chapters** that tell one coherent story, and explain each in your own voice.
 

@@ -95,15 +95,20 @@ def test_build_payload_carries_file_links(git_repo: Path):
 
 
 def test_build_payload_carries_excluded_paths(git_repo: Path):
-    """The page says which test files were left out of the saga."""
+    """The page says which test and generated files were left out."""
     from dataclasses import replace
 
     full = _feature_diff(git_repo)
-    assert render_mod.build_payload(_saga_for(), full)["excluded"] == []
+    assert render_mod.build_payload(_saga_for(), full)["excluded"] == {
+        "tests": [],
+        "generated": [],
+    }
 
-    with_tests = replace(full, excluded=["test_foo.py"])
-    payload = render_mod.build_payload(_saga_for(), with_tests)
-    assert payload["excluded"] == ["test_foo.py"]
+    trimmed = replace(
+        full, excluded_tests=["test_foo.py"], excluded_generated=["uv.lock"]
+    )
+    payload = render_mod.build_payload(_saga_for(), trimmed)
+    assert payload["excluded"] == {"tests": ["test_foo.py"], "generated": ["uv.lock"]}
 
 
 def test_build_payload_skips_unknown_hunk_ids(git_repo: Path):

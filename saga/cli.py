@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import sys
 import webbrowser
+from functools import partial
 from importlib.metadata import version as package_version
 from pathlib import Path
 
@@ -35,8 +36,10 @@ from .diff import (
     compute_diff,
     current_branch,
     default_base,
-    exclude_tests,
+    exclude_files,
     pr_diff,
+    read_local_files,
+    read_pr_files,
     repo_root_from,
     rev_parse,
 )
@@ -237,6 +240,7 @@ def main(
                 "type": "github",
                 "base": f"{pr.url.split('/pull/')[0]}/blob/{pr.head_sha}",
             }
+            read_head = partial(read_pr_files, pr.url, pr.head_sha)
         else:
             # Local mode: diff two refs straight from git.
             repo_root = repo_root_from(repo)
@@ -253,16 +257,22 @@ def main(
                 "root": str(repo_root),
                 "scheme": _editor_scheme(),
             }
+            read_head = partial(read_local_files, repo_root, commit_sha)
 
-        # A saga always leaves test files out, whichever source the diff came
-        # from — before generate and render, so both see the same hunks.
-        diff = exclude_tests(diff)
-        if diff.excluded:
-            n = len(diff.excluded)
-            typer.echo(
-                f"Excluding {n} test file{'' if n == 1 else 's'} from the saga.",
-                err=True,
+        # A saga always leaves test and generated files out, whichever source
+        # the diff came from — before generate and render, so both see the same
+        # hunks. Generated files are judged from files at the head commit.
+        diff = exclude_files(diff, read_head)
+        dropped = [
+            f"{n} {kind} file{'' if n == 1 else 's'}"
+            for kind, n in (
+                ("test", len(diff.excluded_tests)),
+                ("generated", len(diff.excluded_generated)),
             )
+            if n
+        ]
+        if dropped:
+            typer.echo(f"Excluding {' and '.join(dropped)} from the saga.", err=True)
 
         typer.echo(f"Generating saga for {resolved_base}...{resolved_head} …", err=True)
 

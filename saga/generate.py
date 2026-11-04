@@ -152,6 +152,10 @@ def labeled_diff(hunks: list[Hunk]) -> str:
     return "\n".join(out)
 
 
+def _path_list(heading: str, paths: list[str]) -> list[str]:
+    return [heading, *(f"- {path}" for path in paths), ""] if paths else []
+
+
 def _build_message(diff: DiffResult, hunks: list[Hunk], intent: str | None) -> str:
     """Assemble the user message: intent (optional), commits, the files left out
     of the diff (if any), and the labeled diff."""
@@ -161,22 +165,20 @@ def _build_message(diff: DiffResult, hunks: list[Hunk], intent: str | None) -> s
         if intent and intent.strip()
         else []
     )
-    excluded_block = (
-        [
-            "# Test files (changed, but left out of the diff below)",
-            *(f"- {path}" for path in diff.excluded),
-            "",
-        ]
-        if diff.excluded
-        else []
-    )
     return "\n".join(
         [
             *intent_block,
             "# Commits",
             commits,
             "",
-            *excluded_block,
+            *_path_list(
+                "# Test files (changed, but left out of the diff below)",
+                diff.excluded_tests,
+            ),
+            *_path_list(
+                "# Generated files (changed, but left out of the diff below)",
+                diff.excluded_generated,
+            ),
             "# Full diff (every hunk must be assigned to a chapter)",
             labeled_diff(hunks),
         ]
@@ -381,10 +383,11 @@ def generate(
     """
     hunks = parse_hunks(diff.diff_text)
     if not hunks:
-        if diff.excluded:
+        excluded = len(diff.excluded_tests) + len(diff.excluded_generated)
+        if excluded:
             raise SagaError(
-                f"No reviewable hunks left after excluding {len(diff.excluded)} "
-                "test files from this change set."
+                f"No reviewable hunks left after excluding {excluded} test and "
+                "generated files from this change set."
             )
         raise SagaError("No reviewable hunks in this change set.")
 

@@ -12,7 +12,10 @@ import subprocess
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import IO
+from urllib.parse import urlsplit
 
+from .generated import ReadHead, generated_paths
 from .model import SagaError, split_files
 
 
@@ -20,15 +23,17 @@ from .model import SagaError, split_files
 class DiffResult:
     """The computed diff of a ref against a base: text, commit list, diffstat.
 
-    ``excluded`` lists the test files ``exclude_tests`` dropped from
-    ``diff_text`` — still part of the change, just left out of the saga — so
-    generation can tell the model they exist and the page can say so.
+    ``excluded_tests`` and ``excluded_generated`` list the files
+    ``exclude_files`` dropped from ``diff_text`` — still part of the change,
+    just left out of the saga — so generation can tell the model they exist and
+    the page can say so.
     """
 
     diff_text: str
     commits: list[str]
     diffstat: str
-    excluded: list[str] = field(default_factory=list)
+    excluded_tests: list[str] = field(default_factory=list)
+    excluded_generated: list[str] = field(default_factory=list)
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -112,30 +117,96 @@ def _is_test_path(path: str) -> bool:
     )
 
 
-def exclude_tests(diff: DiffResult) -> DiffResult:
-    """*diff* without its test files, which a saga always leaves out.
+def exclude_files(diff: DiffResult, read_head: ReadHead) -> DiffResult:
+    """*diff* without its test and generated files, which a saga always leaves
+    out.
 
-    Whole files go — every hunk, plus renames and mode-only changes — and their
-    paths are recorded in ``excluded``. A file is judged by the path the page
-    shows (the new side; the old one for a deletion). Git's ``diffstat`` text
-    can't be filtered reliably (it abbreviates long paths), so it is dropped
-    once anything is excluded, as ``pr_diff`` leaves it empty.
+    Test files match ``_TEST_PATTERNS``; generated files are the ones GitHub
+    collapses in a pull request (see ``saga.generated``), judged from files
+    *read_head* reads at the head commit. Whole files go — every hunk, plus
+    renames and mode-only changes — and their paths are recorded in
+    ``excluded_tests``/``excluded_generated``. A file is judged by the path the
+    page shows (the new side; the old one for a deletion). Git's ``diffstat``
+    text can't be filtered reliably (it abbreviates long paths), so it is
+    dropped once anything is excluded, as ``pr_diff`` leaves it empty.
     """
-    kept: list[str] = []
-    excluded: list[str] = []
-    for path, block in split_files(diff.diff_text):
-        if _is_test_path(path):
-            excluded.append(path)
-        else:
-            kept.append(block)
-    if not excluded:
+    files = split_files(diff.diff_text)
+    tests = {path for path, _ in files if _is_test_path(path)}
+    generated = generated_paths(
+        [path for path, _ in files if path not in tests], read_head
+    )
+    dropped = tests | generated
+    if not dropped:
         return diff
     return DiffResult(
-        diff_text="".join(kept),
+        diff_text="".join(block for path, block in files if path not in dropped),
         commits=diff.commits,
         diffstat="",
-        excluded=excluded,
+        excluded_tests=[path for path, _ in files if path in tests],
+        excluded_generated=[path for path, _ in files if path in generated],
     )
+
+
+def read_local_files(
+    repo_root: Path, rev: str, paths: list[str], limit: int | None = None
+) -> dict[str, bytes | None]:
+    """At most *limit* bytes (all, for ``None``) of each of *paths* at *rev*,
+    read through one ``git cat-file --batch``.
+
+    Objects stream through one at a time and only the kept bytes are held, so
+    a large file costs no more memory than *limit*. A path that is not a file
+    at *rev* (deleted, absent, a directory) maps to ``None``.
+    """
+    files: dict[str, bytes | None] = dict.fromkeys(paths)
+    # The batch protocol is line-based, so a path with a newline can't be asked.
+    asked = [p for p in paths if "\n" not in p]
+    if not asked:
+        return files
+    with subprocess.Popen(
+        ["git", "cat-file", "--batch"],
+        cwd=repo_root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        assert proc.stdin and proc.stdout and proc.stderr
+        try:
+            for path in asked:
+                # Ask for one object and read all of its answer before the
+                # next: cat-file flushes after each, so neither side blocks.
+                proc.stdin.write(f"{rev}:{path}\n".encode())
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                if not line:
+                    break  # git exited; its error is reported below
+                # An object comes back as "<oid> <type> <size>\n<contents>\n";
+                # anything else ("<what was asked> missing", which may hold
+                # spaces) is one line.
+                header = line.rstrip(b"\n").split(b" ")
+                if len(header) != 3 or not header[2].isdigit():
+                    continue
+                size = int(header[2])
+                keep = size if limit is None else min(size, limit)
+                data = proc.stdout.read(keep)
+                _skip(proc.stdout, size - keep + 1)  # the rest, and its newline
+                if header[1] == b"blob":
+                    files[path] = data
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass  # git exited; its error is reported below
+        stderr = proc.stderr.read()
+        if proc.wait() != 0:
+            raise SagaError(f"could not read files at {rev}: {stderr.decode().strip()}")
+    return files
+
+
+def _skip(stream: IO[bytes], n: int) -> None:
+    """Read and drop *n* bytes of *stream*, a chunk at a time."""
+    while n > 0:
+        chunk = stream.read(min(n, 1 << 16))
+        if not chunk:
+            return
+        n -= len(chunk)
 
 
 def rev_parse(repo_root: Path, ref: str) -> str:
@@ -208,6 +279,75 @@ def _gh(*args: str) -> subprocess.CompletedProcess[str]:
     number or branch resolves against the repo the command is run from.
     """
     return subprocess.run(["gh", *args], capture_output=True, text=True)
+
+
+# Files per GraphQL request when reading a PR's files.
+_GRAPHQL_BATCH = 100
+
+
+def read_pr_files(
+    pr_url: str, rev: str, paths: list[str], limit: int | None = None
+) -> dict[str, bytes | None]:
+    """At most *limit* bytes (all, for ``None``) of each of *paths* at *rev* in
+    *pr_url*'s repository, read through GitHub's GraphQL API (no checkout), a
+    batch of files per request. GitHub truncates a large blob's text itself
+    (``Blob.isTruncated``), so a batch's response stays bounded too.
+
+    A path that is not a file at *rev* (deleted, absent, a directory) — or is
+    binary, which GitHub returns no text for — maps to ``None``.
+    """
+    url = urlsplit(pr_url)
+    host = url.hostname or "github.com"
+    owner, name = url.path.strip("/").split("/")[:2]
+    files: dict[str, bytes | None] = dict.fromkeys(paths)
+    for start in range(0, len(paths), _GRAPHQL_BATCH):
+        batch = paths[start : start + _GRAPHQL_BATCH]
+        texts = _graphql_texts(host, owner, name, [f"{rev}:{p}" for p in batch])
+        for path, text in zip(batch, texts, strict=True):
+            files[path] = text.encode()[:limit] if text is not None else None
+    return files
+
+
+def _graphql_texts(
+    host: str, owner: str, name: str, expressions: list[str]
+) -> list[str | None]:
+    """The text of each git object expression (``"<rev>:<path>"``) in the
+    repository, in one GraphQL request — ``None`` where there is no file, or a
+    binary one.
+
+    GitHub answers an absent path with ``null`` and no error, so any error —
+    even beside partial data — is a failed read, raised as ``SagaError``: a
+    ``null`` it left behind must not pass for an absent file (a ``.gitattributes``
+    read that failed would silently drop its overrides).
+    """
+    # A JSON string is a valid GraphQL string literal.
+    fields = " ".join(
+        f"f{i}: object(expression: {json.dumps(e, ensure_ascii=False)})"
+        " { ... on Blob { text } }"
+        for i, e in enumerate(expressions)
+    )
+    query = (
+        "query($owner: String!, $name: String!) "
+        f"{{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+    )
+    try:
+        result = _gh(
+            *("api", "graphql", "--hostname", host),
+            *("-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"),
+        )
+    except FileNotFoundError as e:
+        raise SagaError("gh CLI not found.") from e
+    try:
+        payload = json.loads(result.stdout)
+        repo = payload["data"]["repository"]
+        blobs = [repo[f"f{i}"] for i in range(len(expressions))]
+        failed = result.returncode != 0 or bool(payload.get("errors"))
+    except (json.JSONDecodeError, KeyError, TypeError):
+        failed = True
+    if failed:
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise SagaError(f"could not read the PR's files: {detail}")
+    return [(blob or {}).get("text") for blob in blobs]
 
 
 def pr_diff(pr: str) -> PRDiff:
