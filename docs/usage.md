@@ -14,7 +14,7 @@ saga
 From inside the repo, reviewing a different branch:
 
 ```sh
-saga --base main --head my-feature -o saga.html --open
+saga --base main --head my-feature
 ```
 
 Run it from anywhere with `--repo`:
@@ -50,7 +50,7 @@ All flags are documented in `saga --help`, the following flags apply to local an
 | `--head`                 | current branch              | Head ref to walk through; local mode only                                                                                                                            |
 | `--intent PATH`          | —                           | Optional plan/spec describing the change's intent, for plan-aware narration and deviation flagging                                                                   |
 | `--model`                | `anthropic/claude-opus-4-8` | `provider/model` string (see [Providers]({% link providers.md %})); also `$SAGA_MODEL`                                                                               |
-| `-o, --output`           | `saga.html`                 | Output file                                                                                                                                                          |
+| `-o, --output`           | a new temp file             | Output file; by default `saga.html` in a new private directory under the temp dir, so runs side by side never share one                                              |
 | `--repo`                 | cwd                         | A path inside the target git repo; local mode only                                                                                                                   |
 | `--open` / `--no-open`   | on                          | Open the result in a browser (the served URL when serving, else the `file://` page)                                                                                  |
 | `--serve` / `--no-serve` | on                          | On an interactive terminal, serve the saga after generating so comments save into the file (see [Reviewing]({% link reviewing.md %})); `--no-serve` writes and exits |

@@ -20,7 +20,7 @@ the matching API key:
 ```sh
 export SAGA_MODEL=openai/gpt-4o
 export OPENAI_API_KEY=sk-…
-saga --base main --head my-feature -o saga.html
+saga --base main --head my-feature
 ```
 
 ## Local LLMs (Ollama / LM Studio)

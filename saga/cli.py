@@ -7,7 +7,7 @@ LM Studio server and no key, or the ``claude-cli`` model, a logged-in Claude
 Code CLI (e.g. a Claude subscription, no key). Run from inside the repo you
 want to review:
 
-    saga --base main --head my-feature -o saga.html --open
+    saga --base main --head my-feature
 
 Or point it straight at a pull request by URL (via the ``gh`` CLI; no checkout
 needed, works from any directory):
@@ -15,7 +15,8 @@ needed, works from any directory):
     saga https://github.com/owner/repo/pull/5 --model openai/gpt-4o
 
 Defaults: base=auto-detected (e.g. origin/main), head=current branch (HEAD),
-output=saga.html, model=anthropic/claude-opus-4-8 (override --model or $SAGA_MODEL).
+output=saga.html in a new private temp dir, model=anthropic/claude-opus-4-8 (override
+--model or $SAGA_MODEL).
 Pass --intent PATH to give the model a plan/spec for richer, plan-aware narration.
 """
 
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import webbrowser
 from functools import partial
 from importlib.metadata import version as package_version
@@ -75,6 +77,20 @@ def _editor_scheme() -> str:
     raw = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ""
     binary = Path(raw.split()[0]).name if raw.strip() else ""
     return _EDITOR_SCHEMES.get(binary, "file")
+
+
+def _transient_output() -> Path:
+    """Where this run's saga goes: ``saga.html`` in a new private temp directory.
+
+    A new directory per run so runs never share a file: each serves its own saga,
+    however many run at once. Private (``mkdtemp`` makes it ``0700``) because the
+    temp dir may be shared with other users, and an autosave replaces the file
+    with a sibling it writes there (``comments_block.write_envelope``) — so it is
+    the directory, not the file's own mode, that keeps a private diff private.
+    The temp dir because a saga is a working copy for one review; ``-o`` puts one
+    somewhere to keep.
+    """
+    return Path(tempfile.mkdtemp(prefix="saga-")) / "saga.html"
 
 
 class SagaGroup(TyperGroup):
@@ -181,11 +197,11 @@ def main(
             "(a plain re-run usually fixes it); 0 for a single try (default: 2)"
         ),
     ),
-    output: Path = typer.Option(
-        Path("saga.html"),
+    output: Path | None = typer.Option(
+        None,
         "-o",
         "--output",
-        help="output HTML path (default: saga.html)",
+        help="output HTML path (default: saga.html in a new private temp dir)",
     ),
     repo: Path = typer.Option(
         Path.cwd(), "--repo", help="path inside the target git repo (default: cwd)"
@@ -294,6 +310,8 @@ def main(
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(1) from e
 
+    if output is None:
+        output = _transient_output()
     output.write_text(html)
     typer.echo(f"Wrote {output} ({len(saga.chapters)} chapters).", err=True)
 

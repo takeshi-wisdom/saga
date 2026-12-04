@@ -866,7 +866,7 @@
     const view = $('saga-review-view');
     view.hidden = false;
     const bannerText = 'Read-only — open with ' +
-      '<code>saga serve ./saga.html</code> to leave comments and publish to GitHub.';
+      '<code>saga serve &lt;file&gt;</code> to leave comments and publish to GitHub.';
     const nav =
       '<div class="saga-reader-nav saga-nav-top">' +
       '<button class="saga-btn saga-toc-link">☰ Contents</button>' +
@@ -948,7 +948,7 @@
 
     const roBanner = canComment() ? '' :
       '<div class="saga-banner">Read-only — open with ' +
-      '<code>saga serve ./saga.html</code> to leave comments.</div>';
+      '<code>saga serve &lt;file&gt;</code> to leave comments.</div>';
 
     reader.innerHTML =
       navRow('saga-nav-top') + roBanner +

@@ -22,6 +22,9 @@ So an interactive `saga` run **auto-starts a local server** and opens the saga t
 serving at http://127.0.0.1:52345/ — Ctrl-C to stop
 ```
 
+Each run writes `saga.html` into a new private directory under the temp dir (its path
+is printed), so several runs can serve side by side. Pass `-o` to put the saga somewhere to keep.
+
 On that page, edits **autosave into the file** within a second (a status pill shows
 `Saved` / `Saving…` / `Reconnecting…`), and two buttons appear:
 
@@ -34,7 +37,7 @@ On that page, edits **autosave into the file** within a second (a status pill sh
 To serve a saga you generated earlier (or received), point `saga serve` at it:
 
 ```sh
-saga serve ./saga.html
+saga serve path/to/saga.html
 ```
 
 The server is loopback-only (`127.0.0.1`), holds no state of its own (the file is the
@@ -62,4 +65,4 @@ saga comments push path/to/saga.html
 saga comments read path/to/saga.html
 ```
 
-Both default to `./saga.html`.
+A served saga prints both commands with its file's path filled in.

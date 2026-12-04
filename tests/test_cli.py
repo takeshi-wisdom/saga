@@ -5,6 +5,8 @@ test_generate.py. The Typer app is driven through Typer's CliRunner, which
 reports the process exit code."""
 
 import json
+import stat
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -423,6 +425,32 @@ def test_main_interactive_auto_serves_the_output(
     assert served[0][1]["open_browser"] is True
 
 
+def test_main_writes_each_run_into_a_new_private_temp_dir(
+    git_repo: Path, tmp_path, stub_pipeline, monkeypatch
+):
+    """Without -o, every run writes into its own new temp directory, so runs
+    started side by side each serve their own saga and none lands in the working
+    directory. The directory is owner-only: the temp dir may be shared, and an
+    autosave replaces the file with one created at the default umask."""
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    monkeypatch.chdir(git_repo)
+    served = []
+    monkeypatch.setattr(cli, "serve_saga", lambda f, **k: served.append(Path(f)))
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    outputs = [runner.invoke(app, ["--repo", str(git_repo)]) for _ in range(2)]
+    assert [r.exit_code for r in outputs] == [0, 0], [r.output for r in outputs]
+    first, second = served
+    assert first.parent != second.parent
+    assert first.parent.parent == second.parent.parent == temp
+    assert {stat.S_IMODE(p.parent.stat().st_mode) for p in served} == {0o700}
+    assert first.read_text() == second.read_text() == "<html>saga</html>"
+    assert f"Wrote {first} " in outputs[0].output
+    assert f"Wrote {second} " in outputs[1].output
+    assert not (git_repo / "saga.html").exists()
+
+
 def test_main_passes_port_through_to_auto_serve(
     git_repo: Path, tmp_path, stub_pipeline, monkeypatch
 ):
@@ -564,6 +592,14 @@ def test_comments_read_subcommand_prints_json(tmp_path):
     result = runner.invoke(app, ["comments", "read", str(path)])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["inline"] == []
+
+
+@pytest.mark.parametrize("sub", ["read", "push"])
+def test_comments_subcommands_need_the_saga_file(sub):
+    """No default file to fall back on: each saga run writes a file of its own."""
+    result = runner.invoke(app, ["comments", sub])
+    assert result.exit_code == 2
+    assert "Missing argument 'FILE'" in result.output
 
 
 def test_comments_read_missing_file_maps_to_exit_1(tmp_path):

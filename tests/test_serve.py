@@ -794,23 +794,11 @@ def test_serve_announces_the_url_and_opens_it(saga_file, foreground, capsys):
 
 def test_serve_tells_the_reviewer_how_to_act_on_comments(saga_file, foreground, capsys):
     """A bare URL doesn't say what to do with the comments once they're written,
-    so the banner names both follow-ups — with the file path, since it isn't the
-    default one here."""
+    so the banner names both follow-ups, each with the file's path."""
     serve.serve(saga_file)
     err = capsys.readouterr().err
     assert f"saga comments push {saga_file}" in err
     assert f"saga comments read {saga_file}" in err
-
-
-def test_serve_omits_a_redundant_path_for_the_default_file(
-    tmp_path, monkeypatch, foreground, capsys
-):
-    monkeypatch.chdir(tmp_path)
-    Path("saga.html").write_text(_saga_doc(comments_block.empty_envelope(_SAGA_ID)))
-    serve.serve("saga.html")
-    err = capsys.readouterr().err
-    assert "saga comments push" in err
-    assert "saga comments push saga.html" not in err
 
 
 def test_serve_no_open_browser_leaves_the_browser_alone(saga_file, foreground):

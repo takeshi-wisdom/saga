@@ -9,8 +9,8 @@ This module reads the envelope and consumes it two ways:
   ``gh`` CLI (``event`` omitted ⇒ PENDING) — the reviewer submits it on GitHub.
 * ``read`` emits a normalized JSON view on stdout for a coding agent.
 
-Both read the envelope straight from the saga HTML file (default ``saga.html``,
-or an explicit path: ``saga comments push ./saga.html``). The GitHub subprocess
+Both read the envelope straight from the saga HTML file named on the command
+line (``saga comments push path/to/saga.html``). The GitHub subprocess
 calls mirror ``diff._git`` — stdlib + the ``gh`` CLI only. ``build_review_payload``
 and ``agent_view`` are pure functions so their shapes are unit-tested without
 touching the network.
@@ -32,7 +32,6 @@ from . import comments_block
 from .diff import repo_root_from
 from .model import SagaError
 
-_DEFAULT_SAGA = Path("saga.html")
 _FILE_NOTE_PREFIX = "**File-level note:** "
 
 
@@ -41,19 +40,15 @@ _FILE_NOTE_PREFIX = "**File-level note:** "
 # ---------------------------------------------------------------------------
 
 
-def resolve(saga_file: Path | None) -> tuple[dict, dict]:
+def resolve(path: Path) -> tuple[dict, dict]:
     """Resolve the ``(envelope, meta)`` pair from the saga HTML file.
 
     Reads the embedded comments block for the comments and ``__sagaData`` for the
     branch/base metadata (comments carry none). Raises ``SagaError`` if the file
     is missing or isn't a saga with a comments block.
     """
-    path = saga_file or _DEFAULT_SAGA
     if not path.exists():
-        raise SagaError(
-            f"no saga file at {path}. Pass the saga HTML path, "
-            "e.g. saga comments push ./saga.html"
-        )
+        raise SagaError(f"no saga file at {path}.")
     try:
         env = comments_block.read_envelope(path)
     except comments_block.BlockError as e:
@@ -223,7 +218,7 @@ def create_github_review(repo_root: Path, envelope: dict, meta: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def push(saga_file: Path | None, repo_root: Path, *, web: bool = False) -> int:
+def push(saga_file: Path, repo_root: Path, *, web: bool = False) -> int:
     """Post the reviewer's comments as a single pending review on the PR."""
     envelope, meta = resolve(saga_file)
     summary = create_github_review(repo_root, envelope, meta)
@@ -233,7 +228,7 @@ def push(saga_file: Path | None, repo_root: Path, *, web: bool = False) -> int:
     return 0
 
 
-def read(saga_file: Path | None) -> int:
+def read(saga_file: Path) -> int:
     """Print the reviewer's comments as normalized JSON on stdout (for an agent)."""
     envelope, meta = resolve(saga_file)
     print(json.dumps(agent_view(envelope, meta), indent=2, ensure_ascii=False))
@@ -245,12 +240,12 @@ comments_app = typer.Typer(
     no_args_is_help=True,
 )
 
-_FILE_HELP = "path to the saga HTML file (default: saga.html)"
+_FILE_HELP = "path to the saga HTML file"
 
 
 @comments_app.command("push")
 def push_cmd(
-    saga_file: Path = typer.Argument(None, metavar="[FILE]", help=_FILE_HELP),
+    saga_file: Path = typer.Argument(..., metavar="FILE", help=_FILE_HELP),
     repo: Path = typer.Option(Path.cwd(), "--repo"),
     web: bool = typer.Option(
         False, "--web", help="open the PR in a browser after pushing"
@@ -270,7 +265,7 @@ def push_cmd(
 
 @comments_app.command("read")
 def read_cmd(
-    saga_file: Path = typer.Argument(None, metavar="[FILE]", help=_FILE_HELP),
+    saga_file: Path = typer.Argument(..., metavar="FILE", help=_FILE_HELP),
 ) -> None:
     """Print comments as JSON on stdout (for a coding agent)."""
     try:
